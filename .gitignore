@@ -1,0 +1,20 @@
+.venv/
+__pycache__/
+*.pyc
+cdk.out/
+cdk/cdk.context.json
+node_modules/
+edge/dist/
+.env
+*.local.json
+# internal working files (not published)
+task_plan.md
+progress.md
+findings.md
+research/
+outputs/
+cdk/deployed-outputs.json
+web/config.js
+.playwright-mcp/
+**/.venv/
+**/.pytest_cache/

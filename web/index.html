@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Muse Demo · 个人助理</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="styles.css">
+  <script src="config.js"></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">M</span>
+      <span class="brand-name">Muse Demo</span>
+      <span class="brand-sub">个人记忆 · 强隔离 · Context 工程</span>
+      <span id="mock-badge" class="badge badge-mock" hidden>Mock 模式</span>
+    </div>
+    <div class="user-box">
+      <span class="user-avatar" id="user-avatar" aria-hidden="true">?</span>
+      <div class="user-meta">
+        <div class="user-email" id="user-email">加载中…</div>
+        <div class="user-actor" id="user-actor" title="actorId"></div>
+      </div>
+      <a class="btn btn-ghost btn-sm" id="logout-link" href="/logout">退出登录</a>
+    </div>
+  </header>
+
+  <main class="layout">
+    <!-- Left: chats -->
+    <aside class="sidebar card">
+      <div class="side-section">
+        <div class="side-title">对话</div>
+        <ul class="chat-list" id="chat-list-local"></ul>
+        <button class="btn btn-outline btn-block" id="new-side-chat" type="button">＋ 新建侧对话</button>
+      </div>
+      <div class="side-section">
+        <div class="side-title-row">
+          <span class="side-title">历史会话</span>
+          <button class="icon-btn" id="refresh-chats" type="button" title="刷新">↻</button>
+        </div>
+        <ul class="chat-list chat-list-past" id="chat-list-past"></ul>
+      </div>
+      <div class="side-foot">
+        每个对话是一个独立的 Runtime session（独立 microVM）。侧对话不打断主对话，长期记忆在所有对话间共享。
+      </div>
+    </aside>
+
+    <!-- Center: chat -->
+    <section class="chat card">
+      <div class="chat-head">
+        <div>
+          <div class="chat-title" id="chat-title">主对话</div>
+          <div class="chat-sid" id="chat-sid"></div>
+        </div>
+      </div>
+      <div class="messages" id="messages" aria-live="polite"></div>
+      <div class="suggestions" id="suggestions"></div>
+      <form class="composer" id="composer">
+        <textarea id="input" rows="2" placeholder="和 Muse 说点什么…（Enter 发送，Shift+Enter 换行）" aria-label="消息"></textarea>
+        <button class="btn btn-primary" id="send-btn" type="submit">发送</button>
+      </form>
+    </section>
+
+    <!-- Right: panels -->
+    <aside class="panel card">
+      <nav class="tabs" role="tablist">
+        <button class="tab active" role="tab" data-tab="memory" type="button">记忆</button>
+        <button class="tab" role="tab" data-tab="context" type="button">上下文<span class="dot" id="context-dot" hidden></span></button>
+        <button class="tab" role="tab" data-tab="isolation" type="button">隔离实验室</button>
+      </nav>
+
+      <!-- Memory -->
+      <div class="tab-pane active" id="pane-memory">
+        <div class="pane-head">
+          <div class="pane-title">我的记忆</div>
+          <button class="btn btn-ghost btn-sm" id="refresh-memories" type="button">↻ 刷新</button>
+        </div>
+        <p class="hint">新记忆由后台异步抽取，通常在 30–60 秒后出现；"记住一件事"会立即写入。</p>
+        <form class="remember" id="remember-form">
+          <input id="remember-input" type="text" placeholder="记住一件事，例如：我对花生过敏" aria-label="记住一件事">
+          <button class="btn btn-primary btn-sm" type="submit">记住</button>
+        </form>
+        <div id="profile-box" class="sub-card"></div>
+        <div id="goals-box" class="sub-card"></div>
+        <div id="memory-groups"></div>
+      </div>
+
+      <!-- Context -->
+      <div class="tab-pane" id="pane-context">
+        <div class="pane-head">
+          <div class="pane-title">Context Inspector</div>
+          <span class="badge" id="retrieval-ms" hidden></span>
+        </div>
+        <p class="hint"><b>Memory</b> 是长期保存的"仓库"；<b>Context</b> 是本轮实际带进模型窗口的那几样东西。下面是最近一轮注入的内容。</p>
+        <div id="context-blocks"><div class="empty">发送一条消息后，这里会显示本轮注入的上下文。</div></div>
+      </div>
+
+      <!-- Isolation -->
+      <div class="tab-pane" id="pane-isolation">
+        <div class="pane-head">
+          <div class="pane-title">隔离实验室</div>
+        </div>
+        <div class="explain">
+          <div class="explain-item">
+            <span class="layer">第一层</span>
+            <span>用户绑定凭证：Cognito 签名的 ID token 携带 <code>actorId</code> 标签，经 STS AssumeRoleWithWebIdentity 换出只属于你的临时凭证，IAM 只允许访问 <code>/u/{你的 actorId}/</code>。</span>
+          </div>
+          <div class="explain-item">
+            <span class="layer">第二层</span>
+            <span>Session Context Key：执行角色凭证带 <code>SourceSid</code>，只能读写本会话的 S3 workspace；执行角色<b>没有任何 Memory 权限</b>（资源策略显式 Deny）。</span>
+          </div>
+        </div>
+        <form class="probe" id="probe-form">
+          <input id="probe-target" type="text" placeholder="目标 actorId（留空 = 随机 UUID）" aria-label="目标 actorId">
+          <button class="btn btn-danger btn-sm" id="probe-btn" type="submit">运行探针</button>
+        </form>
+        <div id="probe-result"></div>
+      </div>
+    </aside>
+  </main>
+
+  <div class="modal-backdrop" id="modal" hidden>
+    <div class="modal card" role="dialog" aria-modal="true" aria-labelledby="modal-text">
+      <div class="modal-text" id="modal-text"></div>
+      <div class="modal-actions">
+        <button class="btn btn-ghost btn-sm" id="modal-cancel" type="button">取消</button>
+        <button class="btn btn-danger btn-sm" id="modal-ok" type="button">确认删除</button>
+      </div>
+    </div>
+  </div>
+  <div class="toast" id="toast" hidden></div>
+</body>
+</html>

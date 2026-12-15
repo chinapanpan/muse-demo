@@ -1,0 +1,7 @@
+{
+  "app": ".venv/bin/python app.py",
+  "watch": { "include": ["**"], "exclude": ["cdk.out", ".venv", "tests", "**/__pycache__"] },
+  "context": {
+    "@aws-cdk/core:target-partitions": ["aws"]
+  }
+}
