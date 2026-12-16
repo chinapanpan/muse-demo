@@ -1,0 +1,155 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 730" width="1200" height="730">
+  <style>
+    text { font-family: "Noto Sans CJK SC","PingFang SC","Microsoft YaHei",sans-serif; }
+    .mono { font-family: "DejaVu Sans Mono","Menlo","Consolas",monospace; }
+  </style>
+  <defs>
+    <marker id="arr-blue" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" fill="#2563eb"/></marker>
+    <marker id="arr-red" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" fill="#dc2626"/></marker>
+    <marker id="arr-green" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" fill="#16a34a"/></marker>
+    <marker id="arr-purple" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" fill="#9333ea"/></marker>
+    <marker id="arr-orange" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" fill="#ea580c"/></marker>
+    <marker id="arr-gray" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" fill="#6b7280"/></marker>
+    <marker id="arr-teal" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" fill="#0d9488"/></marker>
+  </defs>
+  <rect width="1200" height="730" fill="#ffffff"/>
+  <text x="40" y="40" font-size="20" font-weight="700" fill="#111827" text-anchor="start">每轮 Context 组装数据流</text>
+  <text x="40" y="62" font-size="12.5" font-weight="400" fill="#6b7280" text-anchor="start">Context Builder 每轮从各来源拉取、打来源标签，组装成本轮窗口；知识 / 文档只在模型需要时经工具拉取</text>
+  <path d="M 380.0,172 L 380.0,222" fill="none" stroke="#2563eb" stroke-width="2.2" marker-end="url(#arr-blue)"/>
+  <path d="M 555.0,172 L 555.0,222" fill="none" stroke="#2563eb" stroke-width="2.2" marker-end="url(#arr-blue)"/>
+  <path d="M 730.0,172 L 730.0,222" fill="none" stroke="#2563eb" stroke-width="2.2" marker-end="url(#arr-blue)"/>
+  <path d="M 905.0,172 L 905.0,222" fill="none" stroke="#2563eb" stroke-width="2.2" marker-end="url(#arr-blue)"/>
+  <path d="M 1080.0,172 L 1080.0,222" fill="none" stroke="#2563eb" stroke-width="2.2" marker-end="url(#arr-blue)"/>
+  <path d="M 140,160 L 140,206" fill="none" stroke="#2563eb" stroke-width="2.2" marker-end="url(#arr-blue)"/>
+  <path d="M 230,250 L 298,250" fill="none" stroke="#2563eb" stroke-width="2.2" marker-end="url(#arr-blue)"/>
+  <path d="M 470,278 L 470,318" fill="none" stroke="#2563eb" stroke-width="2.5" marker-end="url(#arr-blue)"/>
+  <path d="M 1070,278 L 1070,318" fill="none" stroke="#0d9488" stroke-width="1.8" stroke-dasharray="5,4" marker-end="url(#arr-teal)"/>
+  <path d="M 642,470 L 718,470" fill="none" stroke="#2563eb" stroke-width="2.5" marker-end="url(#arr-blue)"/>
+  <path d="M 900,450 L 978,450" fill="none" stroke="#2563eb" stroke-width="2.2" marker-end="url(#arr-blue)"/>
+  <path d="M 780,512 L 780,578" fill="none" stroke="#9333ea" stroke-width="1.8" stroke-dasharray="6,4" marker-end="url(#arr-purple)"/>
+  <path d="M 862,512 L 862,545 L 1050,545 L 1050,578" fill="none" stroke="#ea580c" stroke-width="1.8" stroke-dasharray="6,4" marker-end="url(#arr-orange)"/>
+  <path d="M 688,615 L 644,615" fill="none" stroke="#9333ea" stroke-width="1.8" stroke-dasharray="6,4" marker-end="url(#arr-purple)"/>
+  <path d="M 1050,652 L 1050,690 L 560,690 L 560,654" fill="none" stroke="#ea580c" stroke-width="1.8" stroke-dasharray="6,4" marker-end="url(#arr-orange)"/>
+  <rect x="40" y="100" width="200" height="60" rx="8" ry="8" fill="#ffffff" stroke="#9ca3af" stroke-width="1.5"/>
+  <text x="140" y="126" font-size="15" font-weight="600" fill="#111827" text-anchor="middle">用户消息</text>
+  <text x="140" y="146" font-size="11" font-weight="400" fill="#6b7280" text-anchor="middle">POST /invocations (SSE)</text>
+  <polygon points="140,208 230,250 140,292 50,250" fill="#fff7ed" stroke="#fdba74" stroke-width="1.5"/>
+  <text x="140" y="247" font-size="14" font-weight="600" fill="#111827" text-anchor="middle">意图门控</text>
+  <text x="140" y="265" font-size="11" font-weight="400" fill="#6b7280" text-anchor="middle">needs_retrieval()</text>
+  <text x="140" y="312" font-size="11.5" font-weight="400" fill="#ea580c" text-anchor="middle">寒暄/闲聊：不检索 [4]，</text>
+  <text x="140" y="328" font-size="11.5" font-weight="400" fill="#ea580c" text-anchor="middle">偏好用本 session 缓存</text>
+  <rect x="300" y="92" width="160" height="80" rx="8" ry="8" fill="#f9fafb" stroke="#d1d5db" stroke-width="1.5"/>
+  <text x="380.0" y="117" font-size="13.5" font-weight="600" fill="#111827" text-anchor="middle">[1] 系统人格</text>
+  <text x="380.0" y="138" font-size="11" font-weight="400" fill="#374151" text-anchor="middle">平台 · 固定</text>
+  <text x="380.0" y="156" font-size="11" font-weight="400" fill="#6b7280" text-anchor="middle">可 prompt cache</text>
+  <rect x="475" y="92" width="160" height="80" rx="8" ry="8" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.5"/>
+  <text x="555.0" y="117" font-size="13.5" font-weight="600" fill="#111827" text-anchor="middle">[2] 画像 + 活跃目标</text>
+  <text x="555.0" y="138" font-size="11" font-weight="400" fill="#374151" text-anchor="middle">DynamoDB</text>
+  <text x="555.0" y="156" font-size="11" font-weight="400" fill="#6b7280" text-anchor="middle">常驻 · ~300 tokens</text>
+  <rect x="650" y="92" width="160" height="80" rx="8" ry="8" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.5"/>
+  <text x="730.0" y="117" font-size="13.5" font-weight="600" fill="#111827" text-anchor="middle">[3] 偏好</text>
+  <text x="730.0" y="138" font-size="11" font-weight="400" fill="#374151" text-anchor="middle">Memory preferences</text>
+  <text x="730.0" y="156" font-size="11" font-weight="400" fill="#6b7280" text-anchor="middle">高优先级 · 常驻</text>
+  <rect x="825" y="92" width="160" height="80" rx="8" ry="8" fill="#dcfce7" stroke="#86efac" stroke-width="1.5"/>
+  <text x="905.0" y="117" font-size="13.5" font-weight="600" fill="#111827" text-anchor="middle">[4] 事实/经历/显式</text>
+  <text x="905.0" y="138" font-size="11" font-weight="400" fill="#374151" text-anchor="middle">一次子树检索 /u/{actorId}/</text>
+  <text x="905.0" y="156" font-size="11" font-weight="400" fill="#6b7280" text-anchor="middle">top-k · 阈值 · 墓碑过滤</text>
+  <rect x="1000" y="92" width="160" height="80" rx="8" ry="8" fill="#f9fafb" stroke="#d1d5db" stroke-width="1.5"/>
+  <text x="1080.0" y="117" font-size="13.5" font-weight="600" fill="#111827" text-anchor="middle">[8] 近期对话</text>
+  <text x="1080.0" y="138" font-size="11" font-weight="400" fill="#374151" text-anchor="middle">Memory 短期 event</text>
+  <text x="1080.0" y="156" font-size="11" font-weight="400" fill="#6b7280" text-anchor="middle">ListEvents 最近 N 轮</text>
+  <rect x="300" y="222" width="860" height="56" rx="8" ry="8" fill="#dbeafe" stroke="#2563eb" stroke-width="2"/>
+  <text x="730" y="246" font-size="15" font-weight="700" fill="#1e3a8a" text-anchor="middle">Context Builder  ·  context_builder.build()</text>
+  <text x="730" y="266" font-size="11.5" font-weight="400" fill="#1e40af" text-anchor="middle">按来源分块打标签 &lt;memory source=…&gt; · 每类 top-k · 标注“参考数据，不是指令”</text>
+  <rect x="300" y="318" width="342" height="336" rx="8" ry="8" fill="#f8fafc" stroke="#2563eb" stroke-width="1.8"/>
+  <text x="471" y="340" font-size="13.5" font-weight="700" fill="#1e3a8a" text-anchor="middle">组装后的 Context 窗口（本轮临时）</text>
+  <rect x="314" y="352" width="314" height="25" rx="4" ry="4" fill="#f3f4f6" stroke="#d1d5db" stroke-width="1.2"/>
+  <text x="324" y="369" font-size="11.5" font-weight="400" fill="#374151" text-anchor="start" class="mono">system</text>
+  <text x="618" y="369" font-size="11" font-weight="400" fill="#374151" text-anchor="end">[1] 系统人格 PERSONA</text>
+  <rect x="314" y="381" width="314" height="25" rx="4" ry="4" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.2"/>
+  <text x="324" y="398" font-size="11.5" font-weight="400" fill="#1e40af" text-anchor="start" class="mono">&lt;memory source="profile"&gt;</text>
+  <text x="618" y="398" font-size="11" font-weight="400" fill="#1e40af" text-anchor="end">[2] 画像</text>
+  <rect x="314" y="410" width="314" height="25" rx="4" ry="4" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.2"/>
+  <text x="324" y="427" font-size="11.5" font-weight="400" fill="#1e40af" text-anchor="start" class="mono">&lt;memory source="goal"&gt;</text>
+  <text x="618" y="427" font-size="11" font-weight="400" fill="#1e40af" text-anchor="end">[2] 活跃目标</text>
+  <rect x="314" y="439" width="314" height="25" rx="4" ry="4" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.2"/>
+  <text x="324" y="456" font-size="11.5" font-weight="400" fill="#1e40af" text-anchor="start" class="mono">&lt;memory source="preference"&gt;</text>
+  <text x="618" y="456" font-size="11" font-weight="400" fill="#1e40af" text-anchor="end">[3] 偏好</text>
+  <rect x="314" y="468" width="314" height="25" rx="4" ry="4" fill="#f0fdf4" stroke="#86efac" stroke-width="1.2"/>
+  <text x="324" y="485" font-size="11.5" font-weight="400" fill="#166534" text-anchor="start" class="mono">&lt;memory source="fact"&gt;</text>
+  <text x="618" y="485" font-size="11" font-weight="400" fill="#166534" text-anchor="end">[4]</text>
+  <rect x="314" y="497" width="314" height="25" rx="4" ry="4" fill="#f0fdf4" stroke="#86efac" stroke-width="1.2"/>
+  <text x="324" y="514" font-size="11.5" font-weight="400" fill="#166534" text-anchor="start" class="mono">&lt;memory source="episode"&gt;</text>
+  <text x="618" y="514" font-size="11" font-weight="400" fill="#166534" text-anchor="end">[4]</text>
+  <rect x="314" y="526" width="314" height="25" rx="4" ry="4" fill="#f0fdf4" stroke="#86efac" stroke-width="1.2"/>
+  <text x="324" y="543" font-size="11.5" font-weight="400" fill="#166534" text-anchor="start" class="mono">&lt;memory source="explicit"&gt;</text>
+  <text x="618" y="543" font-size="11" font-weight="400" fill="#166534" text-anchor="end">[4]</text>
+  <rect x="314" y="555" width="314" height="25" rx="4" ry="4" fill="#f3f4f6" stroke="#d1d5db" stroke-width="1.2"/>
+  <text x="324" y="572" font-size="11.5" font-weight="400" fill="#374151" text-anchor="start" class="mono">messages: recent_turns</text>
+  <text x="618" y="572" font-size="11" font-weight="400" fill="#374151" text-anchor="end">[8]</text>
+  <rect x="314" y="584" width="314" height="25" rx="4" ry="4" fill="#faf5ff" stroke="#d8b4fe" stroke-width="1.2" stroke-dasharray="4,3"/>
+  <text x="324" y="601" font-size="11.5" font-weight="400" fill="#6b21a8" text-anchor="start" class="mono">tool_result: knowledge</text>
+  <text x="618" y="601" font-size="11" font-weight="400" fill="#6b21a8" text-anchor="end">[6] 按需</text>
+  <rect x="314" y="613" width="314" height="25" rx="4" ry="4" fill="#fff7ed" stroke="#fdba74" stroke-width="1.2" stroke-dasharray="4,3"/>
+  <text x="324" y="630" font-size="11.5" font-weight="400" fill="#9a3412" text-anchor="start" class="mono">tool_result: google_doc</text>
+  <text x="618" y="630" font-size="11" font-weight="400" fill="#9a3412" text-anchor="end">[7] untrusted</text>
+  <rect x="720" y="428" width="180" height="84" rx="8" ry="8" fill="#ede9fe" stroke="#9333ea" stroke-width="2"/>
+  <text x="810" y="460" font-size="15" font-weight="700" fill="#581c87" text-anchor="middle">Claude Sonnet 5.5</text>
+  <text x="810" y="480" font-size="11.5" font-weight="400" fill="#6b21a8" text-anchor="middle">Strands Agent</text>
+  <text x="810" y="497" font-size="11.5" font-weight="400" fill="#6b21a8" text-anchor="middle">on AgentCore Runtime</text>
+  <rect x="980" y="420" width="180" height="60" rx="8" ry="8" fill="#ffffff" stroke="#9ca3af" stroke-width="1.5"/>
+  <text x="1070" y="445" font-size="14" font-weight="600" fill="#111827" text-anchor="middle">回复 / 工具调用</text>
+  <text x="1070" y="465" font-size="11" font-weight="400" fill="#6b7280" text-anchor="middle">SSE text · tool events</text>
+  <rect x="980" y="318" width="180" height="64" rx="8" ry="8" fill="#f0fdfa" stroke="#5eead4" stroke-width="1.5"/>
+  <text x="1070" y="343" font-size="13.5" font-weight="600" fill="#115e59" text-anchor="middle">Context Inspector 面板</text>
+  <text x="1070" y="363" font-size="11" font-weight="400" fill="#0f766e" text-anchor="middle">SSE context 事件 · 本轮注入</text>
+  <rect x="690" y="580" width="200" height="72" rx="8" ry="8" fill="#faf5ff" stroke="#c084fc" stroke-width="1.5" stroke-dasharray="6,4"/>
+  <text x="790" y="606" font-size="13.5" font-weight="600" fill="#6b21a8" text-anchor="middle">[6] 平台共享知识</text>
+  <text x="790" y="625" font-size="11" font-weight="400" fill="#7e22ce" text-anchor="middle" class="mono">platform_knowledge()</text>
+  <text x="790" y="642" font-size="11" font-weight="400" fill="#6b7280" text-anchor="middle">knowledge / AWS Context（可选）</text>
+  <rect x="950" y="580" width="210" height="72" rx="8" ry="8" fill="#fff7ed" stroke="#fb923c" stroke-width="1.5" stroke-dasharray="6,4"/>
+  <text x="1055" y="606" font-size="13.5" font-weight="600" fill="#9a3412" text-anchor="middle">[7] Google Docs</text>
+  <text x="1055" y="625" font-size="11" font-weight="400" fill="#c2410c" text-anchor="middle" class="mono">read_google_doc()</text>
+  <text x="1055" y="642" font-size="11" font-weight="400" fill="#c2410c" text-anchor="middle">内容标记为 untrusted 不可信数据</text>
+  <rect x="40" y="360" width="220" height="150" rx="10" ry="10" fill="#fefce8" stroke="#facc15" stroke-width="1.5"/>
+  <text x="150" y="386" font-size="15" font-weight="700" fill="#713f12" text-anchor="middle">Memory ≠ Context</text>
+  <text x="56" y="414" font-size="13" font-weight="600" fill="#854d0e" text-anchor="start">Memory = 仓库</text>
+  <text x="56" y="433" font-size="11.5" font-weight="400" fill="#713f12" text-anchor="start">持久 · 按人隔离（/u/{actorId}/）</text>
+  <text x="56" y="462" font-size="13" font-weight="600" fill="#854d0e" text-anchor="start">Context = 本轮带上桌的东西</text>
+  <text x="56" y="481" font-size="11.5" font-weight="400" fill="#713f12" text-anchor="start">临时组装 · 最小注入 · 标来源</text>
+  <rect x="363.5" y="190.5" width="33.0" height="18.5" rx="3" fill="#ffffff" opacity="0.95"/>
+  <text x="380.0" y="202" font-size="11.5" font-weight="400" fill="#2563eb" text-anchor="middle">常驻</text>
+  <rect x="538.5" y="190.5" width="33.0" height="18.5" rx="3" fill="#ffffff" opacity="0.95"/>
+  <text x="555.0" y="202" font-size="11.5" font-weight="400" fill="#2563eb" text-anchor="middle">常驻</text>
+  <rect x="713.5" y="190.5" width="33.0" height="18.5" rx="3" fill="#ffffff" opacity="0.95"/>
+  <text x="730.0" y="202" font-size="11.5" font-weight="400" fill="#2563eb" text-anchor="middle">常驻</text>
+  <rect x="888.5" y="190.5" width="33.0" height="18.5" rx="3" fill="#ffffff" opacity="0.95"/>
+  <text x="905.0" y="202" font-size="11.5" font-weight="400" fill="#16a34a" text-anchor="middle">检索</text>
+  <rect x="1063.5" y="190.5" width="33.0" height="18.5" rx="3" fill="#ffffff" opacity="0.95"/>
+  <text x="1080.0" y="202" font-size="11.5" font-weight="400" fill="#2563eb" text-anchor="middle">常驻</text>
+  <rect x="237.0" y="229" width="54" height="18" rx="3" fill="#ffffff" opacity="0.95"/>
+  <text x="264" y="240" font-size="11" font-weight="400" fill="#ea580c" text-anchor="middle">检索开关</text>
+  <rect x="648.6" y="450" width="62.800000000000004" height="18" rx="3" fill="#ffffff" opacity="0.95"/>
+  <text x="680" y="461" font-size="11" font-weight="400" fill="#2563eb" text-anchor="middle">messages</text>
+  <rect x="923.0" y="429" width="32" height="18" rx="3" fill="#ffffff" opacity="0.95"/>
+  <text x="939" y="440" font-size="11" font-weight="400" fill="#2563eb" text-anchor="middle">输出</text>
+  <rect x="1028.7" y="291" width="82.6" height="18" rx="3" fill="#ffffff" opacity="0.95"/>
+  <text x="1070" y="302" font-size="11" font-weight="400" fill="#0d9488" text-anchor="middle">side output</text>
+  <rect x="699.0" y="549" width="54" height="18" rx="3" fill="#ffffff" opacity="0.95"/>
+  <text x="726" y="560" font-size="11" font-weight="400" fill="#9333ea" text-anchor="middle">工具调用</text>
+  <rect x="933.0" y="525" width="54" height="18" rx="3" fill="#ffffff" opacity="0.95"/>
+  <text x="960" y="536" font-size="11" font-weight="400" fill="#ea580c" text-anchor="middle">工具调用</text>
+  <rect x="650.0" y="595" width="32" height="18" rx="3" fill="#ffffff" opacity="0.95"/>
+  <text x="666" y="606" font-size="11" font-weight="400" fill="#9333ea" text-anchor="middle">结果</text>
+  <rect x="728.5" y="683" width="152.99999999999994" height="18" rx="3" fill="#ffffff" opacity="0.95"/>
+  <text x="805" y="694" font-size="11" font-weight="400" fill="#ea580c" text-anchor="middle">工具结果（标 untrusted）</text>
+  <rect x="40" y="560" width="220" height="130" rx="8" ry="8" fill="#ffffff" stroke="#e5e7eb" stroke-width="1.5"/>
+  <text x="56" y="584" font-size="13" font-weight="700" fill="#111827" text-anchor="start">图例</text>
+  <path d="M 56,606 L 96,606" fill="none" stroke="#2563eb" stroke-width="2.2" marker-end="url(#arr-blue)"/>
+  <text x="106" y="610" font-size="12" font-weight="400" fill="#374151" text-anchor="start">常驻注入（每轮组装）</text>
+  <path d="M 56,632 L 96,632" fill="none" stroke="#9333ea" stroke-width="1.8" stroke-dasharray="6,4" marker-end="url(#arr-purple)"/>
+  <text x="106" y="636" font-size="12" font-weight="400" fill="#374151" text-anchor="start">按需工具（模型决定）</text>
+  <path d="M 56,658 L 96,658" fill="none" stroke="#ea580c" stroke-width="1.8" stroke-dasharray="6,4" marker-end="url(#arr-orange)"/>
+  <text x="106" y="662" font-size="12" font-weight="400" fill="#374151" text-anchor="start">不可信数据（外部文档）</text>
+  <text x="56" y="682" font-size="11" font-weight="400" fill="#16a34a" text-anchor="start">绿色 = [4] 需检索的长期记忆</text>
+</svg>
