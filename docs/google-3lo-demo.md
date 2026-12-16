@@ -135,6 +135,12 @@ cd .. && $PY scripts/setup_google_oauth.py --apply     # 幂等：再确认一�
 
 如果第 3 步之后回调页没有自动完成（比如浏览器拦了），回到对话页点 **我已完成授权**，效果相同。
 
+### 截图（mock 模式，虚构数据）
+
+| 授权卡片 | 授权回调页 | 读取文档，忽略注入指令 |
+|---|---|---|
+| ![授权卡片](../web/screenshots/04-google-auth-card.png) | ![授权回调页](../web/screenshots/05-google-oauth-callback.png) | ![读取文档](../web/screenshots/06-google-doc-read.png) |
+
 ## 6. 排错
 
 | 现象 | 原因 | 处理 |
