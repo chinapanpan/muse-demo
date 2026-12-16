@@ -296,3 +296,13 @@ async def test_chat_user_input_hook_emits_memory_instant(monkeypatch, ctx):
     new = next(e for e in evs if e["type"] == "memory_instant")["items"][0]
     assert new["record_id"] == "inst-new" and mem.staged == [("preference", "用户不太喜欢吃辣")]
     assert mem.appended[0] == ("user", "我个人不太喜欢吃辣的东西")  # hook persisted the input
+
+
+async def test_list_chats_hides_sessions_without_events(monkeypatch, ctx):
+    mem = FakeMemory(records=[], turns=[])
+    mem.list_sessions = lambda: [{"session_id": "chat-full", "created_at": "2026-12-16T01:00:00+00:00"},
+                                 {"session_id": "chat-wiped", "created_at": "2026-12-16T02:00:00+00:00"}]
+    mem.session_preview = lambda sid: ("我今天在新加坡。", "2026-12-16T03:00:00+00:00") if sid == "chat-full" else ("", "")
+    patch(monkeypatch, FakeAgent([]), memory=mem)
+    out = await main.invoke({"action": "list_chats"}, ctx)
+    assert [c["session_id"] for c in out["chats"]] == ["chat-full"]

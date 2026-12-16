@@ -117,6 +117,9 @@ class WebStack(Stack):
             distribution_paths=["/*"],
             prune=True,
             memory_limit=256,
+            # no-cache = always revalidate (ETag); without it browsers heuristically cache app.js and keep
+            # running an old frontend for a while after each deploy
+            cache_control=[s3d.CacheControl.no_cache()],
         )
 
         CfnOutput(self, "DistributionDomainName", value=self.distribution.distribution_domain_name)

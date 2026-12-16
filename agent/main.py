@@ -285,15 +285,19 @@ def _display_name(svc: Services) -> str:
 
 
 def _list_chats(svc: Services) -> dict[str, Any]:
-    sessions = sorted(svc.memory.list_sessions(), key=lambda s: s["created_at"], reverse=True)[:20]
+    sessions = sorted(svc.memory.list_sessions(), key=lambda s: s["created_at"], reverse=True)[:30]
     chats = []
     for s in sessions:
         title, updated = svc.memory.session_preview(s["session_id"])
+        if not title and not updated:
+            # ListSessions still lists sessions whose events were deleted (forget / GDPR delete):
+            # nothing to restore, so do not offer them as history
+            continue
         chats.append(
             {"session_id": s["session_id"], "title": title or "新对话", "updated_at": updated or s["created_at"]}
         )
     chats.sort(key=lambda c: c["updated_at"], reverse=True)
-    return {"chats": chats}
+    return {"chats": chats[:20]}
 
 
 def _complete_oauth(svc: Services, session_uri: str) -> dict[str, Any]:
