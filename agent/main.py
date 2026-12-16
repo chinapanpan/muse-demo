@@ -7,6 +7,7 @@ event dicts; all other actions return plain dicts.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import uuid
 from dataclasses import dataclass
@@ -17,8 +18,11 @@ from starlette.exceptions import HTTPException
 
 from muse.config import Settings, settings
 from muse.context_builder import ContextBuilder
+from muse.context_builder import RECENT_TURNS
 from muse.google_docs import GoogleDocsReader, session_uri_from
+from muse.history import history_messages, recent_turns_block, tool_line
 from muse.identity import Identity, IdentityError, exec_session, identity_from_headers
+from muse.instant_memory import InstantMemory, bedrock_extractor
 from muse.isolation_probe import ProbeEnv, run_probe
 from muse.knowledge import make_backend
 from muse.memory_store import AgentCoreMemoryStore, OwnershipError
@@ -27,6 +31,7 @@ from muse.tools import TurnState, build_tools
 from muse.workspace import Workspace
 
 log = logging.getLogger("muse")
+HISTORY_CAP = 200
 logging.basicConfig(level=logging.INFO)
 
 app = BedrockAgentCoreApp()
@@ -105,7 +110,11 @@ def make_services(ident: Identity, cfg: Settings) -> Services:
     return Services(ident=ident, cfg=cfg)
 
 
-def make_agent(cfg: Settings, system_prompt: str, history: list[dict[str, Any]], tools: list[Any]) -> Any:
+PREVIEW_DEFAULT_QUERY = "用户的长期偏好、饮食禁忌、习惯和重要个人事实"
+
+
+def make_agent(cfg: Settings, system_prompt: str, history: list[dict[str, Any]], tools: list[Any],
+               hooks: list[Any] | None = None) -> Any:
     from strands import Agent
     from strands.models import BedrockModel
 
@@ -115,30 +124,39 @@ def make_agent(cfg: Settings, system_prompt: str, history: list[dict[str, Any]],
         system_prompt=system_prompt,
         messages=history,
         tools=tools,
+        hooks=hooks or [],
         callback_handler=None,
     )
 
 
 # --------------------------------------------------------------------------- chat
-def _tool_result_summary(tr: dict[str, Any]) -> str:
+def _tool_result_text(tr: dict[str, Any]) -> str:
     parts = []
     for c in tr.get("content", []) or []:
         if "text" in c:
             parts.append(c["text"])
         elif "json" in c:
-            parts.append(str(c["json"]))
-    s = " ".join(parts).replace("\n", " ").strip()
+            parts.append(json.dumps(c["json"], ensure_ascii=False))
+    return "\n".join(parts).strip()
+
+
+def _tool_result_summary(tr: dict[str, Any]) -> str:
+    s = _tool_result_text(tr).replace("\n", " ").strip()
     return s[:160] + ("…" if len(s) > 160 else "")
 
 
 def _history_tool_line(name: str, summary: str) -> str:
-    """Compact record of a tool call kept in chat history so later turns see what happened."""
-    s = summary if len(summary) <= 80 else summary[:80] + "…"
-    return f"[工具 {name}] {s}"
+    """Compact, human-readable record of a tool call kept in chat history (`[工具 name] 中文摘要`,
+    <= 80 chars) so later turns, the context inspector and get_history see what happened."""
+    return tool_line(name, summary)
 
 
 async def chat_stream(svc: Services, message: str) -> AsyncIterator[dict[str, Any]]:
-    """Yields: context -> (tool|delta)* -> auth_required? -> done | error.
+    """Yields: context -> (tool|delta)* -> memory_instant? -> context_after -> auth_required? -> done | error.
+
+    Every user input goes through the InstantMemory hook (Strands MessageAddedEvent): it writes the
+    short-term event and, in parallel with the main model, extracts durable preferences/facts into
+    long-term memory so they are usable on the next turn (instead of after ~60 s managed extraction).
 
     tool and delta events are interleaved in the order the model produces them
     (text before a tool call, tool start/end, then more text)."""
@@ -154,8 +172,11 @@ async def chat_stream(svc: Services, message: str) -> AsyncIterator[dict[str, An
     yield built.event
 
     try:
-        await asyncio.to_thread(state.memory.append_turn, "user", message)
-        agent = make_agent(svc.cfg, built.system_prompt, built.history, build_tools(state))
+        extractor = (bedrock_extractor(lambda: exec_session(svc.cfg.region), svc.cfg.instant_model_id, svc.cfg.region)
+                     if svc.cfg.instant_memory else None)
+        instant = InstantMemory(state.memory, extractor)
+        agent = make_agent(svc.cfg, built.system_prompt, built.history, build_tools(state),
+                           hooks=[instant.hook_provider()])
         text: list[str] = []
         tools_seen: dict[str, str] = {}
         tools_done: set[str] = set()
@@ -183,15 +204,24 @@ async def chat_stream(svc: Services, message: str) -> AsyncIterator[dict[str, An
                     tools_done.add(tr.get("toolUseId"))
                     name = tools_seen.get(tr.get("toolUseId"), "tool")
                     summary = _tool_result_summary(tr)
+                    full = _tool_result_text(tr)
                     if tr.get("status") == "error":
-                        summary = f"失败：{summary}"
-                    tool_lines.append(_history_tool_line(name, summary))
+                        summary, full = f"失败：{summary}", f"失败：{full}"
+                    tool_lines.append(_history_tool_line(name, full))
                     yield {"type": "tool", "name": name, "status": "end", "summary": summary}
+        if not instant.fired:  # hook did not see the prompt (e.g. stubbed model): still persist the input
+            await asyncio.to_thread(instant.on_user_input, message)
         reply = "".join(text).strip()
         turn_id = ""
         history_text = "\n".join([*tool_lines, reply] if reply else tool_lines)
         if history_text:
             turn_id = await asyncio.to_thread(state.memory.append_turn, "assistant", history_text)
+        items = await asyncio.to_thread(instant.result)
+        if items:
+            yield {"type": "memory_instant", "items": [i.to_api() for i in items]}
+        after = await _context_after(state.memory, built.event.get("turn_index"))
+        if after:
+            yield after
         for url, sess in dict.fromkeys(state.auth_urls):
             yield {"type": "auth_required", "provider": "google", "url": url, "session_uri": sess}
         yield {"type": "done", "turn_id": turn_id or uuid.uuid4().hex}
@@ -200,7 +230,39 @@ async def chat_stream(svc: Services, message: str) -> AsyncIterator[dict[str, An
         yield {"type": "error", "message": str(e)[:500]}
 
 
+async def _context_after(memory: Any, turn_index: Any) -> dict[str, Any] | None:
+    """Session record including the exchange just stored (one extra ListEvents).
+    Best effort: a failure here must not turn a successful reply into an error."""
+    try:
+        turns = await asyncio.to_thread(memory.recent_turns, RECENT_TURNS)
+    except Exception as e:  # noqa: BLE001
+        log.warning("context_after failed: %s", e)
+        return None
+    return {"type": "context_after", "recent_turns": recent_turns_block(turns), "turn_index": turn_index}
+
+
 # --------------------------------------------------------------------------- actions
+def _preview_context(svc: Services) -> dict[str, Any]:
+    """What the NEXT chat turn of this runtime session would inject, built exactly like a turn
+    (same ContextBuilder, per-user credentials) for a query equal to the session's last user
+    message. Read-only: no model call, no CreateEvent. Empty session -> query "" (intent gate
+    skips retrieval) -> profile / goals / cached preferences only."""
+    turns = svc.memory.recent_turns(HISTORY_CAP)
+    last_user = next((t.text for t in reversed(turns) if t.role == "user"), "")
+    # empty session (new side chat): long-term memory is shared across chats, so preview it with a generic
+    # query instead of skipping retrieval
+    query = last_user or PREVIEW_DEFAULT_QUERY
+    built = ContextBuilder(svc.memory, svc.profiles).build(query)
+    return {**built.event, "preview": True, "query": last_user[:200]}
+
+
+def _get_history(svc: Services) -> dict[str, Any]:
+    """All turns of THIS runtime session (sessionId = request header, actorId = verified token
+    claim, read with the per-user credentials) - nothing chat-identifying comes from the body."""
+    turns = svc.memory.recent_turns(HISTORY_CAP)
+    return {"session_id": svc.ident.session_id, "messages": history_messages(turns)}
+
+
 def _list_memories(svc: Services) -> dict[str, Any]:
     return {
         "records": [r.to_api() for r in svc.memory.list_records()],
@@ -278,6 +340,10 @@ def handle_sync(svc: Services, action: str, payload: dict[str, Any]) -> dict[str
         return {"ok": True, "record_id": svc.memory.remember(text)}
     if action == "list_chats":
         return _list_chats(svc)
+    if action == "get_history":
+        return _get_history(svc)
+    if action == "preview_context":
+        return _preview_context(svc)
     if action == "isolation_probe":
         return run_probe(svc.probe_env(), payload.get("target_actor_id") or None)
     if action == "complete_oauth":

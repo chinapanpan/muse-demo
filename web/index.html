@@ -84,6 +84,7 @@
         </form>
         <div id="profile-box" class="sub-card"></div>
         <div id="goals-box" class="sub-card"></div>
+        <div id="extract-hint" class="notice info" hidden></div>
         <div id="memory-groups"></div>
       </div>
 
@@ -93,7 +94,7 @@
           <div class="pane-title">Context Inspector</div>
           <span class="badge" id="retrieval-ms" hidden></span>
         </div>
-        <p class="hint"><b>Memory</b> 是长期保存的"仓库"；<b>Context</b> 是本轮实际带进模型窗口的那几样东西。下面是最近一轮注入的内容。</p>
+        <p class="hint"><b>Memory</b> 是长期保存的"仓库"；<b>Context</b> 是本轮实际带进模型窗口的那几样东西。下面是某一轮<b>发送时</b>的快照（点消息上的“查看本轮上下文”可切换）；刷新或打开会话时显示下一轮的预览。</p>
         <div id="context-blocks"><div class="empty">发送一条消息后，这里会显示本轮注入的上下文。</div></div>
       </div>
 

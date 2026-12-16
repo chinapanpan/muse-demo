@@ -63,7 +63,7 @@ def patch(monkeypatch, agent, **svc_kw):
 
     captured = {}
 
-    def mk_agent(cfg, system_prompt, history, tools):
+    def mk_agent(cfg, system_prompt, history, tools, hooks=None):
         captured.update(system_prompt=system_prompt, history=history, tools=tools)
         return agent
 
@@ -81,8 +81,15 @@ async def test_chat_event_order(monkeypatch, ctx):
     gen = await main.invoke({"action": "chat", "message": "记住我对花生过敏"}, ctx)
     evs = await collect(gen)
     types = [e["type"] for e in evs]
-    assert types == ["context", "delta", "tool", "tool", "delta", "done"]
+    assert types == ["context", "delta", "tool", "tool", "delta", "context_after", "done"]
     assert evs[0]["blocks"] and "retrieval_ms" in evs[0]
+    assert evs[0]["turn_index"] == 2 and evs[0]["built_at"].endswith("+00:00")
+    rt0 = next(b for b in evs[0]["blocks"] if b["source"] == "recent_turns")
+    assert rt0["count"] == 2  # snapshot taken before this turn was stored
+    after = evs[-2]["recent_turns"]
+    assert after["count"] == 4 and evs[-2]["turn_index"] == 2
+    assert after["items"][-2] == "user: 记住我对花生过敏"
+    assert after["items"][-1] == "assistant: [调用 remember_fact] 好的，我记住了。"
     assert evs[2] == {"type": "tool", "name": "remember_fact", "status": "start", "summary": ""}
     assert evs[3]["status"] == "end" and evs[3]["summary"] == "已记住"
     assert evs[-1]["turn_id"] == "ev-2"
@@ -97,8 +104,8 @@ async def test_chat_auth_required_before_done(monkeypatch, ctx):
     patch(monkeypatch, FakeAgent([{"data": "请授权"}]),
           auth=[("https://auth.example.com/authorize?request_uri=urn%3Aabc", "urn:abc")])
     evs = await collect(await main.invoke({"action": "chat", "message": "看下我的训练计划文档"}, ctx))
-    assert [e["type"] for e in evs] == ["context", "delta", "auth_required", "done"]
-    assert evs[2] == {"type": "auth_required", "provider": "google",
+    assert [e["type"] for e in evs] == ["context", "delta", "context_after", "auth_required", "done"]
+    assert evs[3] == {"type": "auth_required", "provider": "google",
                       "url": "https://auth.example.com/authorize?request_uri=urn%3Aabc", "session_uri": "urn:abc"}
 
 
@@ -167,7 +174,7 @@ def test_http_sse_end_to_end(monkeypatch):
     assert r.status_code == 200
     import json
     evs = [json.loads(l[6:]) for l in r.text.splitlines() if l.startswith("data: ")]
-    assert [e["type"] for e in evs] == ["context", "delta", "tool", "tool", "delta", "done"]
+    assert [e["type"] for e in evs] == ["context", "delta", "tool", "tool", "delta", "context_after", "done"]
     r2 = client.post("/invocations", json={"action": "whoami"},
                      headers={**headers(a, i), "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id": SID})
     assert r2.json()["actor_id"] == ALICE
@@ -217,3 +224,75 @@ def test_delete_intent_words():
         assert has_delete_intent(m), m
     for m in ("推荐个餐厅", "读一下我的文档", ""):
         assert not has_delete_intent(m), m
+
+
+class FakeIdentityClient:
+    calls: list = []
+    fail: Exception | None = None
+
+    def __init__(self, region):
+        self.region = region
+
+    def complete_resource_token_auth(self, session_uri, user_identifier):
+        FakeIdentityClient.calls.append((session_uri, user_identifier.user_token))
+        if FakeIdentityClient.fail:
+            raise FakeIdentityClient.fail
+
+
+@pytest.fixture
+def fake_identity(monkeypatch):
+    from bedrock_agentcore.services import identity as sdk_identity
+
+    FakeIdentityClient.calls, FakeIdentityClient.fail = [], None
+    monkeypatch.setattr(sdk_identity, "IdentityClient", FakeIdentityClient)
+    patch(monkeypatch, FakeAgent([]))
+    return FakeIdentityClient
+
+
+async def test_complete_oauth_binds_with_callers_access_token(fake_identity, ctx):
+    """oauth-callback.html sends the ?session_id value; the user identity is the inbound access token."""
+    r = await main.invoke({"action": "complete_oauth", "session_uri": "urn:ietf:params:oauth:request_uri:abc"}, ctx)
+    assert r == {"ok": True}
+    sess, user_token = fake_identity.calls[0]
+    assert sess == "urn:ietf:params:oauth:request_uri:abc"
+    assert user_token == ctx.request_headers["Authorization"][7:]
+
+
+async def test_complete_oauth_accepts_authorization_url(fake_identity, ctx):
+    url = "https://bedrock-agentcore.ap-northeast-1.amazonaws.com/identities/oauth2/authorize?request_uri=urn%3Ax"
+    assert (await main.invoke({"action": "complete_oauth", "session_uri": url}, ctx))["ok"] is True
+    assert fake_identity.calls[0][0] == "urn:x"
+
+
+async def test_complete_oauth_failure_is_reported_not_raised(fake_identity, ctx):
+    fake_identity.fail = RuntimeError("ValidationException: session expired")
+    r = await main.invoke({"action": "complete_oauth", "session_uri": "urn:x"}, ctx)
+    assert r["ok"] is False and "expired" in r["error"]
+
+
+async def test_complete_oauth_requires_session_uri(fake_identity, ctx):
+    with pytest.raises(HTTPException) as ei:
+        await main.invoke({"action": "complete_oauth"}, ctx)
+    assert ei.value.status_code == 400
+
+
+async def test_chat_user_input_hook_emits_memory_instant(monkeypatch, ctx):
+    monkeypatch.setenv("INSTANT_MEMORY", "on")
+    monkeypatch.setattr(main, "bedrock_extractor",
+                        lambda *a, **k: (lambda msg: '{"items":[{"kind":"preference","text":"用户不太喜欢吃辣"}]}'))
+    holder, _ = patch(monkeypatch, FakeAgent([{"data": "好的，推荐清淡的。"}]))
+    evs = await collect(await main.invoke({"action": "chat", "message": "我个人不太喜欢吃辣的东西"}, ctx))
+    types = [e["type"] for e in evs]
+    assert types == ["context", "delta", "memory_instant", "context_after", "done"]
+    items = evs[2]["items"]
+    mem = holder["svc"].memory
+    assert items[0]["kind"] == "preference" and items[0]["text"] == "用户不太喜欢吃辣"
+    # the fake already holds a high-score preference -> treated as known, not written twice
+    assert items[0].get("skipped") == "duplicate" and not getattr(mem, "staged", [])
+    # nothing similar stored -> the hook stages it (per-user overlay) for immediate use
+    holder, _ = patch(monkeypatch, FakeAgent([{"data": "好的。"}]), memory=FakeMemory(records=[], turns=[]))
+    evs = await collect(await main.invoke({"action": "chat", "message": "我个人不太喜欢吃辣的东西"}, ctx))
+    mem = holder["svc"].memory
+    new = next(e for e in evs if e["type"] == "memory_instant")["items"][0]
+    assert new["record_id"] == "inst-new" and mem.staged == [("preference", "用户不太喜欢吃辣")]
+    assert mem.appended[0] == ("user", "我个人不太喜欢吃辣的东西")  # hook persisted the input

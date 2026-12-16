@@ -254,3 +254,86 @@ def test_to_record_renders_preference_json(store):
     _stub_list_all(stub, {"p": [rec("p1", f"/u/{ALICE}/preferences",
                                     '{"context":"聊饮食","preference":"不吃辣","categories":["food"]}')]})
     assert s.list_records()[0].text == "不吃辣（聊饮食）"
+
+
+class FakeTombsPending(FakeTombs):
+    def __init__(self, ids=(), pending=()):
+        super().__init__(ids)
+        self.pending = list(pending)
+
+    def add_pending(self, rid, text, ns, created_at, ttl_s=None, source="explicit"):
+        self.pending.append({"id": rid, "text": text, "namespace": ns, "created_at": created_at, "source": source})
+
+    def list_pending(self):
+        return list(self.pending)
+
+
+def _pending_store(ids=(), pending=()):
+    client = boto3.client("bedrock-agentcore", region_name="ap-northeast-1")
+    stub = Stubber(client)
+    stub.activate()
+    t = FakeTombsPending(ids, pending)
+    return AgentCoreMemoryStore(client, MID, ALICE, SID, tombstones=t), stub, t
+
+
+def test_remember_is_visible_before_index_catches_up():
+    s, stub, t = _pending_store()
+    stub.add_response("batch_create_memory_records",
+                      {"successfulRecords": [{"memoryRecordId": R("new1"), "status": "SUCCEEDED"}], "failedRecords": []})
+    rid = s.remember("我对花生过敏")
+    assert t.pending and t.pending[0]["id"] == rid
+    # index lag: list and retrieve do not return the new record yet
+    _stub_list_all(stub, {})
+    assert [(r.id, r.kind) for r in s.list_records()] == [(R("new1"), "explicit")]
+    stub.add_response("retrieve_memory_records", {"memoryRecordSummaries": []})
+    assert [r.id for r in s.retrieve("过敏")] == [R("new1")]
+    stub.assert_no_pending_responses()
+
+
+def test_pending_deduped_once_indexed_and_hidden_when_deleted():
+    p = {"id": R("e1"), "text": "对花生过敏", "namespace": f"/u/{ALICE}/explicit", "created_at": "2026-12-16T00:00:00+00:00"}
+    foreign = {"id": R("x1"), "text": "不应出现", "namespace": "/u/someone-else/explicit", "created_at": ""}
+    s, stub, _ = _pending_store(pending=[p, foreign])
+    _stub_list_all(stub, {"e": [rec("e1", f"/u/{ALICE}/explicit", "对花生过敏")]})
+    assert [r.id for r in s.list_records()] == [R("e1")]  # no duplicate, foreign pending dropped
+    s2, stub2, _ = _pending_store(ids={R("e1")}, pending=[p])
+    _stub_list_all(stub2, {})
+    assert s2.list_records() == []
+
+
+def test_render_text_episode_and_reflection_json():
+    from muse.memory_store import render_text
+
+    ep = '{"situation":"用户想规划新加坡行程","intent":"x","assessment":"Yes","turns":[]}'
+    rf = '{"title":"Clarify requirements first","hints":"Ask about time budget","confidence":"0.8"}'
+    assert render_text(ep) == "经历：用户想规划新加坡行程（结果：Yes）"
+    assert render_text(rf) == "反思：Clarify requirements first（Ask about time budget）"
+    assert render_text('{"foo": 1}') == '{"foo": 1}'
+
+
+def test_instant_item_visible_until_managed_extraction_supersedes_it():
+    s, stub, t = _pending_store()
+    rid = s.stage_instant("用户不太喜欢吃辣", "preference")
+    assert rid.startswith("inst-") and t.pending[0]["source"] == "instant"
+    # before managed extraction: visible in list and retrieve
+    _stub_list_all(stub, {})
+    assert [(r.id, r.instant) for r in s.list_records()] == [(rid, True)]
+    stub.add_response("retrieve_memory_records", {"memoryRecordSummaries": []})
+    assert [r.id for r in s.retrieve("吃饭")] == [rid]
+    # managed extraction wrote a newer preference -> the staged item is hidden (no duplicate)
+    newer = rec("p9", f"/u/{ALICE}/preferences", "不太喜欢吃辣（点餐时）")
+    newer["createdAt"] = dt.datetime.now(dt.UTC) + dt.timedelta(seconds=90)
+    _stub_list_all(stub, {"p": [newer]})
+    assert [r.id for r in s.list_records()] == [R("p9")]
+    stub.assert_no_pending_responses()
+
+
+def test_delete_instant_item_touches_only_overlay():
+    s, stub, t = _pending_store()
+    deleted = []
+    t.delete_pending = lambda rid: deleted.append(rid)
+    rid = s.stage_instant("用户对花生过敏", "preference")
+    _stub_list_all(stub, {})
+    s.delete_record(rid)  # no delete_memory_record stubbed -> must not be called
+    assert deleted == [rid] and t.added == [rid]
+    stub.assert_no_pending_responses()

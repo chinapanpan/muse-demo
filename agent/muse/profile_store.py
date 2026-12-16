@@ -19,6 +19,8 @@ PROFILE_FIELDS = ("nickname", "city", "timezone", "language", "occupation", "bio
 GOAL_STATUSES = ("active", "paused", "done", "dropped")
 TOMBSTONE_PREFIX = "tomb#"
 TOMBSTONE_TTL_S = 7 * 24 * 3600
+PENDING_PREFIX = "pend#"
+PENDING_TTL_S = 24 * 3600
 
 _ser = TypeSerializer()
 _de = TypeDeserializer()
@@ -193,3 +195,49 @@ class ProfileStore:
                 break
             kw["ExclusiveStartKey"] = resp["LastEvaluatedKey"]
         return ids
+
+    # ---- explicit memories not yet visible in the Memory index -----------
+    def add_pending(self, record_id: str, text: str, namespace: str, created_at: str,
+                    ttl_s: int = PENDING_TTL_S, source: str = "explicit") -> None:
+        """BatchCreateMemoryRecords is not immediately visible to List/Retrieve (measured ~4-7 s);
+        keep a short-lived copy so the explicit memory is usable right away."""
+        self.client.put_item(
+            TableName=self.table,
+            Item={
+                "actor_id": {"S": self.actor_id},
+                "item": {"S": f"{PENDING_PREFIX}{record_id}"},
+                "text": {"S": text},
+                "namespace": {"S": namespace},
+                "created_at": {"S": created_at},
+                "source": {"S": source},
+                "ttl": {"N": str(int(time.time()) + ttl_s)},
+            },
+        )
+
+    def list_pending(self) -> list[dict[str, str]]:
+        out: list[dict[str, str]] = []
+        kw: dict[str, Any] = dict(
+            TableName=self.table,
+            KeyConditionExpression="actor_id = :a AND begins_with(#i, :p)",
+            ExpressionAttributeNames={"#i": "item"},
+            ExpressionAttributeValues={":a": {"S": self.actor_id}, ":p": {"S": PENDING_PREFIX}},
+            ConsistentRead=True,
+        )
+        while True:
+            resp = self.client.query(**kw)
+            for it in resp.get("Items", []):
+                out.append({
+                    "id": it["item"]["S"][len(PENDING_PREFIX):],
+                    "text": it.get("text", {}).get("S", ""),
+                    "namespace": it.get("namespace", {}).get("S", ""),
+                    "created_at": it.get("created_at", {}).get("S", ""),
+                    "source": it.get("source", {}).get("S", "explicit"),
+                })
+            if not resp.get("LastEvaluatedKey"):
+                break
+            kw["ExclusiveStartKey"] = resp["LastEvaluatedKey"]
+        return out
+
+    def delete_pending(self, record_id: str) -> None:
+        self.client.delete_item(TableName=self.table, Key=self._key(f"{PENDING_PREFIX}{record_id}"))
+

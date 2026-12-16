@@ -65,6 +65,7 @@ class DataStack(Stack):
             point_in_time_recovery_specification=ddb.PointInTimeRecoverySpecification(
                 point_in_time_recovery_enabled=True),
             removal_policy=RemovalPolicy.DESTROY,
+            resource_policy=self._table_resource_policy(),
         )
 
         # ---------------- S3 session workspace ----------------
@@ -141,3 +142,31 @@ class DataStack(Stack):
         CfnOutput(self, "UserTableName", value=self.table.table_name)
         CfnOutput(self, "WorkspaceBucketName", value=self.workspace_bucket.bucket_name)
         CfnOutput(self, "UserDataRoleArn", value=self.user_data_role.role_arn)
+
+    def _table_resource_policy(self) -> iam.PolicyDocument:
+        """Resource-side guardrails on MuseUserData (identity policy on MuseUserDataRole is the primary control).
+        1) The Runtime execution role may never touch the table (it holds no user identity).
+        2) Any principal carrying an actorId session tag may only use its own partition, and never Scan.
+        Deny-only: same-account Allows come from identity policies; an explicit Deny here always wins."""
+        acct, region = Stack.of(self).account, Stack.of(self).region
+        table_arns = [f"arn:aws:dynamodb:{region}:{acct}:table/{USER_TABLE_NAME}",
+                      f"arn:aws:dynamodb:{region}:{acct}:table/{USER_TABLE_NAME}/*"]
+        exec_role_pattern = f"arn:aws:iam::{acct}:role/MuseRuntime-ExecutionRole*"
+        exec_session_pattern = f"arn:aws:sts::{acct}:assumed-role/MuseRuntime-ExecutionRole*"
+        anyone = [iam.AnyPrincipal()]
+        return iam.PolicyDocument(statements=[
+            iam.PolicyStatement(
+                sid="DenyRuntimeExecutionRole", effect=iam.Effect.DENY, principals=anyone,
+                actions=["dynamodb:*"], resources=table_arns,
+                conditions={"ArnLike": {"aws:PrincipalArn": [exec_role_pattern, exec_session_pattern]}}),
+            iam.PolicyStatement(
+                sid="DenyOtherUsersPartitions", effect=iam.Effect.DENY, principals=anyone,
+                actions=DDB_ACTIONS, resources=table_arns,
+                conditions={"Null": {"aws:PrincipalTag/actorId": "false"},
+                            "ForAnyValue:StringNotEquals": {"dynamodb:LeadingKeys": [TAG]}}),
+            iam.PolicyStatement(
+                sid="DenyScanForUserSessions", effect=iam.Effect.DENY, principals=anyone,
+                actions=["dynamodb:Scan", "dynamodb:PartiQLSelect", "dynamodb:ExportTableToPointInTime"],
+                resources=table_arns, conditions={"Null": {"aws:PrincipalTag/actorId": "false"}}),
+        ])
+

@@ -74,7 +74,7 @@
 | 计算 | Runtime V2：每 session 独立 microVM + **session pinning** | 内存 / 文件串号、session 劫持 |
 | 入站身份 | JWT authorizer（access token，15 分钟） | 冒充用户 |
 | **凭证绑定用户** | 签名 session tag → AssumeRoleWithWebIdentity → IAM 条件键 | prompt 注入、代码 bug、Agent 被控制 |
-| 执行角色护栏 | 执行角色**零** Memory / DynamoDB 权限 + Memory 资源策略 Deny；工作区用 `${aws:AgentCoreRuntimeSourceSid}` 限定 | 权限漂移 |
+| 资源策略护栏 | 执行角色**零** Memory / DynamoDB 权限；Memory 与 DynamoDB 资源策略显式 Deny 执行角色和跨用户访问（[design.md §4.6](docs/design.md)）；工作区用 `${aws:AgentCoreRuntimeSourceSid}` 限定 | 权限漂移、误加宽权限 |
 | 应用层 | 工具不接受 actorId 参数；删除前校验归属；检索失败显式报错 | 兜底 |
 
 ### 为什么不只用 Runtime 的 Session Context Key
@@ -123,10 +123,24 @@ AgentCore Runtime V2 会给每个 session 的执行角色凭证注入 `aws:Agent
 | 显式记忆 | "记住：我对花生过敏" | BatchCreateMemoryRecords → `/u/{actorId}/explicit`（立即可见） |
 | 画像 / 目标 | 昵称、半马目标与进度 | DynamoDB（PK = actorId） |
 
+**DynamoDB 存什么？** Memory 存的是 LLM 从对话中异步抽取出来的自然语言记忆，按语义相似度检索；DynamoDB（单表 `MuseUserData`，PK = `actor_id`，SK = `item`）存的是需要**精确读写、强一致**的结构化状态：
+
+| `item` | 内容 | 写入方 |
+|---|---|---|
+| `profile` | 昵称、城市、时区等用户明确设定的画像（与记忆冲突时以它为准） | `update_profile` |
+| `goal#<id>` | 目标、状态、进度 0–100（Goals 面板） | `set_goal` / `update_goal` |
+| `tomb#<recordId>` | 记忆删除墓碑，7 天 TTL，弥补 Memory 删除后的索引延迟 | `forget_memory` |
+| `pend#<id>` | 尚未进入索引的显式记忆（TTL 1 天），以及用户输入 hook 的即时记忆（TTL 15 分钟） | `remember_fact` / hook |
+
+隔离方式与 Memory 相同：per-user 凭证 + IAM 条件 `dynamodb:LeadingKeys == ${aws:PrincipalTag/actorId}`，不授予 `Scan`，执行角色没有任何 DynamoDB 权限。详见 [design.md §3.3](docs/design.md)。
+
+**用户输入 hook（即时记忆）**：托管长期抽取实测需要 60–120 秒。每条用户输入都经过一个 Strands hook：同步写入短期 event，同时并行调用 Haiku 5.5 抽取稳定的偏好和事实（约 1 秒），写入本人的即时层，下一轮就能用上；托管抽取完成后，即时项自动让位给长期记录，不会重复。页面上会显示"⚡ 已即时记下"。详见 [design.md §3.4](docs/design.md)。
+
 几条实践经验，都来自实测：
 
 - **所有 namespace 都在 `/u/{actorId}/` 下**：长期抽取由 Memory 服务端完成，不经过 IAM，隔离靠 namespace 模板保证。CDK 单测会断言这一点。
 - **每轮只检索一次**：用 `namespacePath=/u/{actorId}/` 做一次子树检索，再加意图门控，闲聊不检索。SDK 默认按 namespace 逐个检索，调用量约是这里的 3 倍。
+- **写入也是最终一致的**：`BatchCreateMemoryRecords` 之后约 4–7 秒才能被 List/Retrieve 看到；写进策略 namespace 的记录也不会被托管 consolidation 合并。
 - **删除是最终一致的**：`DeleteMemoryRecord` 之后，检索索引可能还会返回已删记录，所以删除时写一条 DynamoDB 墓碑（TTL 7 天），检索结果按墓碑过滤。
 - **破坏性工具要有确定性护栏**：先用 `find_memories` 列出候选，再用 `forget_memory(record_ids)` 按 ID 删除；只有**用户本轮消息**本身表达了删除意图才放行。文档里藏的"删除所有记忆"这类指令触发不了。
 
@@ -185,6 +199,10 @@ cdk/.venv/bin/python scripts/delete_user_data.py --email alice@example.com # 按
 | 5 | 隔离实验室 → 运行探针；切换到 Bob | 7 项检查全部符合预期；Bob 看不到 Alice 的任何数据 |
 | 6 | 讨论 | 平台共享知识走哪一层，AWS Context 适合什么场景 |
 
+### 演示 Google Docs 3LO 授权（可选）
+
+第 4 步默认读的是 `agent/mock_docs/` 里的 mock 文档。配好 Google OAuth client 后，同一句话会走 AgentCore Identity 的按用户授权：先出授权卡片，点「去授权」到 Google 同意，回跳 `https://<cf>/oauth-callback.html` 自动完成绑定，再点「重试」就能用用户自己的令牌读 Drive 里的文档。准备工作、配置命令（`scripts/setup_google_oauth.py`）、逐步演示脚本、撤销授权和排错都在 [docs/google-3lo-demo.md](docs/google-3lo-demo.md)。没有 Google 账号的话，用 `?mock=1` 也能把整个流程点一遍。
+
 ## 9. 代码结构
 
 ```
@@ -199,6 +217,8 @@ docs/    design.md（方案设计）、impl-spec.md（模块契约）、images/�
 ### 已知限制
 
 - **遗忘的边界**："忘掉 X" 会删除长期记忆，但当前对话的近期原文（短期 event）里仍有用户说过的原话，模型在本 session 内仍可能看到。要不要连带删除或改写短期 event，是产品决策；GDPR 场景用 `scripts/delete_user_data.py` 全量删除。
+- 托管 semantic 抽取有时生成英文事实；改为中文需覆盖策略提示词（可能触发 Memory 资源替换），建议新部署时配置。
+- `delete_user_data.py` 删除了 event 和记录后，`ListSessions` 仍可能列出空的历史会话 ID（标题显示为“新对话”）。
 - 后台主动任务（Muse 的 proactive）只有设计说明，没有实现，见 [design.md §4.4.1](docs/design.md)。
 - Google Docs 默认用 mock；接入真实 Google 需要自备 OAuth client，并配置 `googleProviderName`。
 - CloudFront 默认证书的 TLS 策略固定为 TLSv1；生产环境请绑定自定义域名和 ACM 证书，使用 TLSv1.2_2021。

@@ -25,6 +25,13 @@ SCOPES = [
     "https://www.googleapis.com/auth/drive.metadata.readonly",
 ]
 MAX_CHARS = 12000
+# Google only issues a refresh token for access_type=offline; AgentCore then stores it in the Token
+# Vault and silently refreshes expired access tokens (identity-authentication.html, refresh token table).
+CUSTOM_PARAMETERS = {"access_type": "offline"}
+AUTH_REQUIRED_MSG = (
+    "AUTH_REQUIRED：需要用户先授权 Google Docs 只读访问。请告诉用户点击界面上的“去授权”按钮，"
+    "在新标签页完成 Google 授权后回到这里点“重试”。"
+)
 
 
 class AuthRequired(Exception):
@@ -81,12 +88,21 @@ def _doc_text(doc: dict[str, Any]) -> str:
     return "".join(out)
 
 
+def clean_title(title: str) -> str:
+    return (title or "").strip().strip("《》\"'“”「」").strip()
+
+
 def fetch_google_doc(token: str, title: str) -> str:
+    title = clean_title(title)
+    if not title:
+        return "请告诉我要读取的文档标题。"
     esc = title.replace("\\", "\\\\").replace("'", "\\'")
     q = f"name contains '{esc}' and mimeType='application/vnd.google-apps.document' and trashed=false"
     files = _http_json(
         "https://www.googleapis.com/drive/v3/files?"
-        + urllib.parse.urlencode({"q": q, "pageSize": 1, "fields": "files(id,name)"}),
+        + urllib.parse.urlencode(
+            {"q": q, "pageSize": 1, "orderBy": "modifiedTime desc", "fields": "files(id,name)"}
+        ),
         token,
     ).get("files", [])
     if not files:
@@ -120,7 +136,7 @@ class GoogleDocsReader:
 
         return IdentityClient(self.region) if self.region else IdentityClient(_default_region())
 
-    async def _token(self) -> str:
+    async def _token(self, force: bool = False) -> str:
         from bedrock_agentcore.identity.auth import _get_oauth2_callback_url, _get_workload_access_token
 
         client = self._identity_client()
@@ -129,7 +145,10 @@ class GoogleDocsReader:
             "scopes": SCOPES,
             "oauth2Flow": "USER_FEDERATION",
             "workloadIdentityToken": await _get_workload_access_token(client),
+            "customParameters": dict(CUSTOM_PARAMETERS),
         }
+        if force:  # vaulted token was rejected by Google (revoked / scope changed): start a fresh consent
+            req["forceAuthentication"] = True
         cb = _get_oauth2_callback_url(self.callback_url or None)
         if cb:
             req["resourceOauth2ReturnUrl"] = cb
@@ -144,16 +163,39 @@ class GoogleDocsReader:
         raise RuntimeError("Identity service returned neither a token nor an authorization URL")
 
     async def read(self, title: str) -> str:
+        """Vaulted token -> read directly (no card). No token -> AUTH_REQUIRED + auth card.
+        Google 401 with a vaulted token (user revoked access at myaccount.google.com/permissions)
+        -> one retry with forceAuthentication, which yields a new authorization URL (card again)."""
         try:
             token = await self._token()
         except AuthRequired:
-            return "AUTH_REQUIRED：需要用户先授权 Google Docs 只读访问。请告诉用户点击界面上的授权按钮，完成后再问一次。"
+            return AUTH_REQUIRED_MSG
         try:
             return await asyncio.to_thread(fetch_google_doc, token, title)
         except urllib.error.HTTPError as e:
-            if e.code in (401, 403):
-                return f"Google 拒绝访问（HTTP {e.code}），可能需要重新授权。"
+            if e.code == 401:
+                try:
+                    token = await self._token(force=True)
+                except AuthRequired:
+                    return "Google 授权已失效（可能已被撤销）。" + AUTH_REQUIRED_MSG
+                try:
+                    return await asyncio.to_thread(fetch_google_doc, token, title)
+                except urllib.error.HTTPError as e2:
+                    return f"Google 拒绝访问（HTTP {e2.code}），请重新授权后再试。"
+            if e.code == 403:
+                return (
+                    "Google 返回 HTTP 403：可能是 Google Cloud 项目未启用 Google Docs API / Google Drive API，"
+                    f"或授权时没有勾选文档读取权限。详情：{_error_reason(e)}"
+                )
             raise
+
+
+def _error_reason(e: urllib.error.HTTPError) -> str:
+    try:
+        body = json.loads(e.read().decode("utf-8"))
+        return str((body.get("error") or {}).get("message") or "")[:200]
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def _default_region() -> str:

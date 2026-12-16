@@ -17,6 +17,7 @@ class FakeMemory:
 
     def append_turn(self, role, text):
         self.appended.append((role, text))
+        self.turns.append(Turn(role, text, f"2026-12-01T00:{len(self.appended):02d}:00+00:00"))
         return f"ev-{len(self.appended)}"
 
     def recent_turns(self, n):
@@ -37,7 +38,12 @@ class FakeMemory:
         self.deleted.append(rid)
         self.records = [r for r in self.records if r.id != rid]
 
-    def remember(self, text):
+    def stage_instant(self, text, kind):
+        self.staged = getattr(self, "staged", []) + [(kind, text)]
+        return "inst-new"
+
+    def remember(self, text, leaf="explicit"):
+        self.remembered = getattr(self, "remembered", []) + [(leaf, text)]
         return "rid-new"
 
     def list_sessions(self):

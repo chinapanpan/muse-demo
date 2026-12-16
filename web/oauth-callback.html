@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Muse Demo · Google 授权</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="styles.css">
+  <script src="config.js"></script>
+  <script src="oauth-callback.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">M</span>
+      <span class="brand-name">Muse Demo</span>
+      <span class="brand-sub">Google Docs 授权回调</span>
+      <span id="mock-badge" class="badge badge-mock" hidden>Mock 模式</span>
+    </div>
+  </header>
+  <main class="oauth-page">
+    <section class="oauth-box" id="oauth-box">
+      <h1 class="oauth-title" id="oauth-title">正在完成授权…</h1>
+      <p class="ctx-meta" id="oauth-detail">正在把这次 Google 授权绑定到你当前登录的 Muse 账号（CompleteResourceTokenAuth）。</p>
+      <p class="ctx-meta oauth-mock" id="oauth-mock-note" hidden>Mock 模式：跳过了真实的 Google 同意页，这里直接模拟 AgentCore 回跳到本页。</p>
+      <div class="auth-actions">
+        <button class="btn btn-primary btn-sm" id="oauth-retry" type="button" hidden>重新确认</button>
+        <button class="btn btn-outline btn-sm" id="oauth-close" type="button">关闭此页</button>
+        <a class="btn btn-ghost btn-sm" id="oauth-home" href="/">回到对话</a>
+      </div>
+      <p class="ctx-meta oauth-sess" id="oauth-sess"></p>
+    </section>
+  </main>
+</body>
+</html>

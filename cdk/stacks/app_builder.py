@@ -8,7 +8,7 @@ from pathlib import Path
 import aws_cdk as cdk
 
 from .auth_stack import AuthStack
-from .constants import EDGE_REGION, MAIN_REGION
+from .constants import EDGE_REGION, MAIN_REGION, OAUTH_RETURN_PATH
 from .data_stack import DataStack
 from .runtime_stack import RuntimeStack
 from .waf_stack import WafStack
@@ -70,7 +70,7 @@ def build(app: cdk.App, outputs: dict | None = None, write_edge: bool = True) ->
         workspace_bucket_name=data.workspace_bucket.bucket_name,
         model_id=app.node.try_get_context("modelId") or "jp.anthropic.claude-sonnet-5-5",
         google_provider_name=app.node.try_get_context("googleProviderName") or "",
-        oauth_callback_url=f"https://{cf_domain}/oauth/callback" if cf_domain else "",
+        oauth_callback_url=f"https://{cf_domain}{OAUTH_RETURN_PATH}" if cf_domain else "",
         knowledge_backend=app.node.try_get_context("knowledgeBackend") or "local",
         aws_context_id=app.node.try_get_context("awsContextId") or "",
     )

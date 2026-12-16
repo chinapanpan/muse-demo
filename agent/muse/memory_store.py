@@ -75,6 +75,7 @@ class MemoryRecord:
     namespace: str
     created_at: str
     score: float | None = None
+    instant: bool = False   # staged by the user-input hook, not (yet) a Memory record
 
     def to_api(self) -> dict[str, Any]:
         return {
@@ -83,6 +84,7 @@ class MemoryRecord:
             "text": self.text,
             "namespace": self.namespace,
             "created_at": self.created_at,
+            **({"instant": True} if self.instant else {}),
         }
 
 
@@ -102,7 +104,7 @@ class MemoryPort(Protocol):
     def retrieve(self, query: str, top_k: int = 10) -> list[MemoryRecord]: ...
     def list_records(self) -> list[MemoryRecord]: ...
     def delete_record(self, record_id: str) -> None: ...
-    def remember(self, text: str) -> str: ...
+    def remember(self, text: str, leaf: str = "explicit") -> str: ...
     def list_sessions(self) -> list[dict[str, Any]]: ...
     def hidden_ids(self) -> set[str]: ...
 
@@ -129,6 +131,26 @@ def kind_for_namespace(actor_id: str, namespace: str) -> str | None:
     return _LEAF_TO_KIND.get(leaf)
 
 
+INSTANT_TTL_S = 15 * 60
+
+
+def _ts(v: str) -> dt.datetime | None:
+    try:
+        t = dt.datetime.fromisoformat(v)
+        return t if t.tzinfo else t.replace(tzinfo=dt.UTC)
+    except (TypeError, ValueError):
+        return None
+
+
+def _superseded(p: "MemoryRecord", records: list["MemoryRecord"]) -> bool:
+    """An instant (hook) item is superseded once the managed extraction wrote a newer record of the same kind."""
+    if not p.instant:
+        return False
+    pt = _ts(p.created_at)
+    return pt is not None and any(
+        r.kind == p.kind and not r.instant and (_ts(r.created_at) or pt) > pt for r in records)
+
+
 def render_text(text: str) -> str:
     """userPreference records arrive as JSON ({"context", "preference", "categories"});
     render them as `<preference>（<context>）` so raw JSON never reaches the UI / prompt."""
@@ -139,7 +161,16 @@ def render_text(text: str) -> str:
         obj = json.loads(t)
     except ValueError:
         return text
-    if not isinstance(obj, dict) or not str(obj.get("preference") or "").strip():
+    if not isinstance(obj, dict):
+        return text
+    if not str(obj.get("preference") or "").strip():
+        # episodic records: episode {"situation", "intent", ...} / reflection {"title", "hints", ...}
+        if str(obj.get("title") or "").strip():
+            hint = str(obj.get("hints") or "").strip()
+            return f"反思：{obj['title'].strip()}" + (f"（{hint[:80]}）" if hint else "")
+        if str(obj.get("situation") or "").strip():
+            out = str(obj.get("assessment") or "").strip()
+            return f"经历：{obj['situation'].strip()[:160]}" + (f"（结果：{out}）" if out else "")
         return text
     pref = str(obj["preference"]).strip()
     ctx = str(obj.get("context") or "").strip()
@@ -178,11 +209,27 @@ class AgentCoreMemoryStore:
         self.session_id = session_id
         self.tombstones = tombstones
         self._hidden: set[str] | None = None
+        self._pending: list[MemoryRecord] | None = None
 
     def hidden_ids(self) -> set[str]:
         if self._hidden is None:
             self._hidden = set(self.tombstones.list_tombstones()) if self.tombstones else set()
         return self._hidden
+
+    def pending_records(self) -> list[MemoryRecord]:
+        """Explicit memories written via remember() that the Memory index may not return yet
+        (BatchCreateMemoryRecords -> List/Retrieve visibility lag). Loaded once per invocation."""
+        if self._pending is None:
+            self._pending = []
+            lister = getattr(self.tombstones, "list_pending", None)
+            for p in (lister() if lister else []):
+                kind = kind_for_namespace(self.actor_id, p.get("namespace", ""))
+                if kind and p.get("id"):
+                    self._pending.append(MemoryRecord(id=p["id"], kind=kind, text=render_text(p.get("text", "")),
+                                                      namespace=p["namespace"], created_at=p.get("created_at", ""),
+                                                      instant=p.get("source") == "instant"))
+        hidden = self.hidden_ids()
+        return [r for r in self._pending if r.id not in hidden]
 
     # ---- helpers -------------------------------------------------------
     def _call(self, op: str, **kw: Any) -> dict[str, Any]:
@@ -294,6 +341,13 @@ class AgentCoreMemoryStore:
         recs = [self._to_record(s) for s in resp.get("memoryRecordSummaries", [])]
         hidden = self.hidden_ids()
         out = [r for r in recs if r is not None and r.id not in hidden]
+        have = {r.id for r in out}
+        # explicit memories not yet indexed / instant (hook) items: surfaced until the index has them
+        # (explicit) or until the managed extraction produced newer records of that kind (instant)
+        for p in self.pending_records():
+            if p.id not in have and not _superseded(p, out):
+                out.append(MemoryRecord(id=p.id, kind=p.kind, text=p.text, namespace=p.namespace,
+                                        created_at=p.created_at, score=1.0, instant=p.instant))
         out.sort(key=lambda r: -(r.score or 0.0))
         return out
 
@@ -317,6 +371,10 @@ class AgentCoreMemoryStore:
                 token = resp.get("nextToken")
                 if not token:
                     break
+        for p in self.pending_records():  # written but not yet visible in the index / instant hook items
+            if p.id not in seen and not _superseded(p, out):
+                seen.add(p.id)
+                out.append(p)
         out.sort(key=lambda r: r.created_at, reverse=True)
         return out
 
@@ -326,12 +384,39 @@ class AgentCoreMemoryStore:
         rec = owned.get(record_id)
         if rec is None:
             raise OwnershipError(f"record {record_id} not found in this user's memory")
-        self._call("delete_memory_record", memoryRecordId=record_id, namespace=rec.namespace)
+        if rec.instant:  # hook-staged item: lives only in the per-user DynamoDB overlay
+            deleter = getattr(self.tombstones, "delete_pending", None)
+            if deleter:
+                deleter(record_id)
+        else:
+            self._call("delete_memory_record", memoryRecordId=record_id, namespace=rec.namespace)
         self.hidden_ids().add(record_id)
         if self.tombstones is not None:
             self.tombstones.add_tombstone(record_id)
 
-    def remember(self, text: str) -> str:
+    def stage_instant(self, text: str, kind: str) -> str:
+        """User-input hook result: stage a durable item in the per-user overlay (DynamoDB, 15 min TTL) so it is
+        usable immediately. The managed extraction later writes the long-term record from the same event;
+        the staged item is hidden as soon as newer managed records of that kind exist (no lasting duplicate)."""
+        leaf = {"preference": "preferences", "fact": "facts"}.get(kind)
+        if not leaf or not text.strip():
+            raise ValueError(f"unsupported instant item {kind!r}")
+        rid = f"inst-{uuid.uuid4().hex}"
+        ns, now = namespace_for(self.actor_id, leaf), dt.datetime.now(dt.UTC).isoformat()
+        adder = getattr(self.tombstones, "add_pending", None)
+        if adder is None:
+            raise RuntimeError("instant memory needs the per-user overlay store")
+        adder(rid, text.strip()[:400], ns, now, ttl_s=INSTANT_TTL_S, source="instant")
+        if self._pending is not None:
+            self._pending.append(MemoryRecord(id=rid, kind=kind, text=text.strip()[:400], namespace=ns,
+                                              created_at=now, instant=True))
+        return rid
+
+    def remember(self, text: str, leaf: str = "explicit") -> str:
+        """Self-managed write (BatchCreateMemoryRecords) into /u/{actorId}/<leaf>. leaf is fixed by code
+        (explicit | preferences | facts), never taken from the client."""
+        if leaf not in ("explicit", "preferences", "facts"):
+            raise ValueError(f"unsupported leaf {leaf!r}")
         text = text.strip()
         if not text:
             raise ValueError("empty memory text")
@@ -340,7 +425,7 @@ class AgentCoreMemoryStore:
             records=[
                 {
                     "requestIdentifier": uuid.uuid4().hex,
-                    "namespaces": [namespace_for(self.actor_id, "explicit")],
+                    "namespaces": [namespace_for(self.actor_id, leaf)],
                     "content": {"text": text[:4000]},
                     "timestamp": dt.datetime.now(dt.UTC),
                 }
@@ -356,4 +441,12 @@ class AgentCoreMemoryStore:
         ok = resp.get("successfulRecords") or []
         if not ok or not ok[0].get("memoryRecordId"):
             raise MemoryStoreError("batch_create_memory_records", RuntimeError("no record id returned"))
-        return ok[0]["memoryRecordId"]
+        rid = ok[0]["memoryRecordId"]
+        ns, now = namespace_for(self.actor_id, leaf), dt.datetime.now(dt.UTC).isoformat()
+        adder = getattr(self.tombstones, "add_pending", None)
+        if adder:
+            adder(rid, text[:4000], ns, now)
+        if self._pending is not None:
+            self._pending.append(MemoryRecord(id=rid, kind=kind_for_namespace(self.actor_id, ns) or "explicit",
+                                              text=text[:4000], namespace=ns, created_at=now))
+        return rid

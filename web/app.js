@@ -50,6 +50,13 @@
     const pad = (x) => String(x).padStart(2, "0");
     return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   }
+  function fmtClock(v) {
+    if (!v) return "";
+    const d = new Date(v);
+    if (isNaN(d)) return String(v);
+    const pad = (x) => String(x).padStart(2, "0");
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
   let toastTimer;
   function toast(msg) {
     const t = $("toast");
@@ -138,14 +145,22 @@
       sessionStorage.setItem(k, String(Date.now()));
       location.reload();
     } else {
-      toast("登录状态失效，请刷新页面重新登录");
+      showAuthBanner();
     }
+  }
+  // Visible, persistent notice instead of silently empty panels when a reload was suppressed.
+  function showAuthBanner() {
+    if ($("auth-banner")) return;
+    document.body.appendChild(el("button", { id: "auth-banner", class: "auth-banner", type: "button",
+      onclick: () => location.reload() }, "登录状态已过期，点击刷新"));
   }
 
   class AuthError extends Error {}
 
+  const isRedirect = (res) => res.type === "opaqueredirect" || res.redirected || (res.status >= 300 && res.status < 400);
+
   async function rawCall(action, payload, sid) {
-    const opts = {
+    const opts = () => ({
       method: "POST",
       credentials: "same-origin",
       redirect: "manual",
@@ -154,15 +169,20 @@
         "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id": sid,
       },
       body: JSON.stringify(Object.assign({ action }, payload || {})),
+    });
+    const once = async () => {
+      try {
+        return CFG.mock ? await window.MuseMockApi.fetch(CFG.apiPath, opts()) : await fetch(CFG.apiPath, opts());
+      } catch (e) {
+        throw new Error("网络错误：" + (e && e.message ? e.message : e));
+      }
     };
-    let res;
-    try {
-      res = CFG.mock ? await window.MuseMockApi.fetch(CFG.apiPath, opts) : await fetch(CFG.apiPath, opts);
-    } catch (e) {
-      throw new Error("网络错误：" + (e && e.message ? e.message : e));
-    }
-    if (res.type === "opaqueredirect" || res.redirected || res.status === 401 || res.status === 403 ||
-        (res.status >= 300 && res.status < 400)) {
+    let res = await once();
+    // Expired tokens: the edge refreshes them and answers 307 Location:/api/invoke + Set-Cookie.
+    // With redirect:"manual" the browser has already stored the new cookies but does not follow,
+    // so re-send the same request once before treating it as a real auth failure.
+    if (isRedirect(res)) res = await once();
+    if (isRedirect(res) || res.status === 401 || res.status === 403) {
       reloginGuard();
       throw new AuthError("需要重新登录");
     }
@@ -234,10 +254,12 @@
     utilSid: newSessionId(),
     store: null,          // {main: sid, side: [{sid, title, created}], titles: {sid: title}}
     currentSid: null,
-    histories: {},        // sid -> [{role, text, chips, extras}]
+    histories: {},        // sid -> [{role, node, view?}] (view keeps that turn's context events)
+    loading: {},          // sid -> true while get_history is in flight
+    restored: {},         // sid -> true once get_history succeeded (or the chat was used locally)
     pastChats: [],
     busy: false,
-    lastContext: null,
+    ctxView: null,        // assistant view whose context is shown in the Context tab
     memories: { records: [], profile: {}, goals: [] },
   };
   function clearMuseKeys(match) {
@@ -262,6 +284,11 @@
     s.side = Array.isArray(s.side) ? s.side.filter((x) => x && typeof x.sid === "string" && x.sid.length >= 33) : [];
     s.titles = s.titles || {};
     state.store = s; saveStore();
+  }
+  function currentKey() { return "muse:current:" + (state.me ? state.me.actor_id : "anon"); }
+  function isKnownChat(sid) {
+    return !!sid && (sid === state.store.main || state.store.side.some((x) => x.sid === sid) ||
+      state.pastChats.some((c) => c.session_id === sid));
   }
   function saveStore() { try { localStorage.setItem(storeKey(), JSON.stringify(state.store)); } catch (_) { /* ignore */ } }
   function titleOf(sid) {
@@ -306,15 +333,71 @@
     const n = state.store.side.length + 1;
     state.store.side.push({ sid, title: "侧对话 " + n, created: Date.now() });
     saveStore();
+    state.restored[sid] = true; // brand-new chat: nothing to restore, never block sending on a history load
     switchChat(sid);
   }
   function switchChat(sid) {
     if (state.busy) { toast("请等待当前回复完成"); return; }
     state.currentSid = sid;
+    try { localStorage.setItem(currentKey(), sid); } catch (_) { /* ignore */ }
     $("chat-title").textContent = titleOf(sid);
     $("chat-sid").textContent = "session: " + sid;
     renderSidebar();
     renderHistory();
+    if (!history().length && !state.restored[sid] && !state.loading[sid]) loadHistory(sid);
+  }
+
+  // ---------- History restore (AgentCore Memory short-term events via get_history) ----------
+  function toolChips(tools) {
+    const chips = el("div", { class: "chips" });
+    for (const t of tools || []) {
+      chips.appendChild(el("span", { class: "chip done" },
+        el("span", { class: "chip-name", text: t.name || "tool" }), el("span", { class: "chip-sum", text: t.summary || "完成" })));
+    }
+    chips.hidden = !(tools && tools.length);
+    return chips;
+  }
+  async function loadHistory(sid) {
+    state.loading[sid] = true;
+    if (state.currentSid === sid) renderHistory();
+    try {
+      const r = await call("get_history", {}, sid);
+      const msgs = Array.isArray(r.messages) ? r.messages : [];
+      const h = (state.histories[sid] = state.histories[sid] || []);
+      if (!h.length && msgs.length) {
+        h.push({ role: "note", node: el("div", { class: "restore-note", text: `已从云端短期记忆恢复 ${msgs.length} 条消息` }) });
+        for (const m of msgs) {
+          if (m.role === "user") {
+            h.push({ role: "user", node: el("div", { class: "msg user restored", title: fmtTime(m.timestamp) }, el("div", { class: "bubble", text: m.text || "" })) });
+          } else {
+            const bubble = el("div", { class: "bubble" });
+            if (m.text) bubble.appendChild(renderMarkdown(m.text));
+            const node = el("div", { class: "msg assistant restored", title: fmtTime(m.timestamp) }, toolChips(m.tools));
+            if (m.text) node.appendChild(bubble);
+            h.push({ role: "assistant", node });
+          }
+        }
+      }
+      state.restored[sid] = true;
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast("恢复历史消息失败：" + e.message);
+    } finally {
+      delete state.loading[sid];
+      if (state.currentSid === sid) { renderHistory(); loadPreview(sid); }
+    }
+  }
+  // What the next turn of this chat would inject (read-only, no model call); a real turn's
+  // `context` event replaces it.
+  async function loadPreview(sid) {
+    try {
+      const ev = await call("preview_context", {}, sid);
+      if (!ev || !Array.isArray(ev.blocks)) return;
+      if (state.busy || state.currentSid !== sid || (state.ctxView && !state.ctxView.preview && state.ctxView.sid === sid)) return;
+      state.ctxView = { sid, preview: true, context: ev, after: null };
+      renderContext();
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast("加载上下文预览失败：" + e.message);
+    }
   }
 
   // ---------- Chat rendering ----------
@@ -322,13 +405,16 @@
   function renderHistory() {
     const box = $("messages"); clear(box);
     const h = history();
-    if (!h.length) {
+    if (!h.length && state.loading[state.currentSid]) {
+      box.appendChild(el("div", { class: "welcome loading" },
+        el("span", { class: "typing", text: "正在从云端短期记忆恢复消息" })));
+    } else if (!h.length) {
       const isKnown = state.pastChats.some((c) => c.session_id === state.currentSid) &&
         state.currentSid !== state.store.main && !state.store.side.some((x) => x.sid === state.currentSid);
       box.appendChild(el("div", { class: "welcome" },
         el("h2", { text: isKnown ? "继续这个历史会话" : "你好" + (displayName(state.me) ? "，" + displayName(state.me) : "") }),
         el("p", { text: isKnown
-          ? "历史消息不在浏览器中保存；继续发送消息，Muse 会沿用该会话的短期记忆。"
+          ? "云端短期记忆中暂无可恢复的消息；继续发送消息，Muse 会沿用该会话的短期记忆。"
           : "我是 Muse，你的个人助理。我会记住你的偏好与目标，所有记忆只属于你，并可随时在右侧查看和删除。" })));
     }
     for (const m of h) box.appendChild(m.node);
@@ -354,36 +440,72 @@
     const extras = el("div", { class: "chips" });
     const meta = el("div", { class: "chips" });
     const node = el("div", { class: "msg assistant" }, meta, chips, bubble, extras);
-    history().push({ role: "assistant", node });
-    return { node, chips, bubble, extras, meta, text: "", tools: {} };
+    const view = { node, chips, bubble, extras, meta, text: "", tools: {}, context: null, after: null };
+    history().push({ role: "assistant", node, view });
+    return view;
   }
   function scrollDown() { const b = $("messages"); b.scrollTop = b.scrollHeight; }
 
+  // ---------- Google 3LO (AgentCore Identity USER_FEDERATION) ----------
+  // The card saves {session_uri, sid} in localStorage; oauth-callback.html (opened by the AgentCore redirect
+  // after Google consent, ?session_id=<sessionUri>) calls complete_oauth and writes OAUTH_DONE_KEY, which this
+  // tab sees via the "storage" event. "我已完成授权" is the manual fallback (same complete_oauth call).
+  const OAUTH_PENDING_KEY = "muse:oauth:pending";
+  const OAUTH_DONE_KEY = "muse:oauth:done";
+  const authCards = [];
+  function sessionUriOf(ev) {
+    let s = ev.session_uri || "";
+    try { if (!s && ev.url) s = new URL(ev.url).searchParams.get("request_uri") || ""; } catch (_) { /* ignore */ }
+    return s;
+  }
+  function markAuthDone(sessionUri) {
+    authCards.forEach((c) => {
+      if (c.done || (sessionUri && c.sessionUri && c.sessionUri !== sessionUri)) return;
+      c.done = true;
+      c.card.classList.add("ok");
+      c.status.textContent = "授权完成。点击“重试”，Muse 会用你自己的 Google 令牌读取文档。";
+      c.retry.classList.replace("btn-outline", "btn-primary");
+    });
+  }
+  window.addEventListener("storage", (e) => {
+    if (e.key !== OAUTH_DONE_KEY || !e.newValue) return;
+    try { markAuthDone(JSON.parse(e.newValue).session_uri || ""); } catch (_) { /* ignore */ }
+  });
+
   function renderAuthCard(ev, view) {
-    const status = el("div", { class: "ctx-meta", text: "授权完成后点击“我已完成授权”，再重新发送请求。" });
+    const sessionUri = sessionUriOf(ev);
+    const prompt = view.prompt || "";
+    try {
+      localStorage.setItem(OAUTH_PENDING_KEY, JSON.stringify({ session_uri: sessionUri, sid: view.sid, ts: Date.now() }));
+    } catch (_) { /* ignore */ }
+    const status = el("div", { class: "ctx-meta", text: "点击“去授权”在新标签页完成 Google 授权（10 分钟内有效），完成后回到这里点“重试”。" });
+    const retry = el("button", { class: "btn btn-outline btn-sm", type: "button", onclick: () => {
+      if (state.busy) { toast("请等待当前回复结束"); return; }
+      if (!prompt) { toast("请重新发送刚才的请求"); return; }
+      if (state.currentSid !== view.sid) { toast("请回到发起授权的对话再重试"); return; }
+      $("input").value = prompt;
+      send();
+    } }, "重试");
     const card = el("div", { class: "auth-card" },
       el("div", { class: "auth-title", text: "需要授权 " + (ev.provider === "google" ? "Google Docs" : (ev.provider || "第三方服务")) }),
-      el("div", { class: "ctx-meta", text: "Muse 需要你的授权才能读取文档。令牌由 AgentCore Identity 托管，浏览器和 Agent 代码都看不到。" }),
+      el("div", { class: "ctx-meta", text: "Muse 只申请只读权限，读取你自己 Drive 里的文档。令牌由 AgentCore Identity Token Vault 按用户保存，浏览器和 Agent 代码都看不到。" }),
       el("div", { class: "auth-actions" },
         el("button", { class: "btn btn-primary btn-sm", type: "button", onclick: () => {
           if (!/^https?:\/\//i.test(ev.url || "")) { toast("授权链接无效"); return; }
           window.open(ev.url, "_blank", "noopener,noreferrer");
+          status.textContent = "已在新标签页打开授权页。完成后那个页面会显示“授权完成”，这里会自动更新。";
         } }, "去授权"),
-        el("button", { class: "btn btn-outline btn-sm", type: "button", onclick: async (e) => {
+        retry,
+        el("button", { class: "btn btn-ghost btn-sm", type: "button", onclick: async (e) => {
           const btn = e.currentTarget; btn.disabled = true;
-          let sessionUri = ev.session_uri || "";
-          try { if (!sessionUri && ev.url) sessionUri = new URL(ev.url).searchParams.get("request_uri") || ""; } catch (_) { /* ignore */ }
           try {
             const r = await call("complete_oauth", { session_uri: sessionUri || ev.url || "" }, view.sid);
-            if (r.ok) {
-              card.classList.add("ok");
-              status.textContent = "授权成功，可以重新发送刚才的请求了。";
-            } else {
-              status.textContent = "尚未完成授权，请先在新标签页中完成授权。"; btn.disabled = false;
-            }
+            if (r.ok) markAuthDone(sessionUri);
+            else { status.textContent = "尚未完成授权（或回调页已经完成过）。可以直接点“重试”。"; btn.disabled = false; }
           } catch (err) { status.textContent = "确认失败：" + err.message; btn.disabled = false; }
         } }, "我已完成授权")),
       status);
+    authCards.push({ card, status, retry, sessionUri, done: false });
     view.extras.appendChild(card);
   }
 
@@ -391,12 +513,20 @@
     if (!ev || typeof ev !== "object") return;
     switch (ev.type) {
       case "context": {
-        state.lastContext = ev;
+        view.context = ev;
+        state.ctxView = view;
         renderContext();
         const total = (ev.blocks || []).reduce((a, b) => a + (Number(b.count) || 0), 0);
-        view.meta.appendChild(el("button", { class: "ctx-chip", type: "button", onclick: () => showTab("context") },
+        const open = () => showTurnContext(view);
+        view.meta.appendChild(el("button", { class: "ctx-chip", type: "button", onclick: open },
           `◎ 注入 ${total} 条上下文 · 检索 ${ev.retrieval_ms ?? "?"} ms`));
+        view.meta.appendChild(el("button", { class: "ctx-link", type: "button", onclick: open }, "查看本轮上下文"));
         if (!$("pane-context").classList.contains("active")) $("context-dot").hidden = false;
+        break;
+      }
+      case "context_after": {
+        view.after = ev;
+        if (state.ctxView === view) renderContext({ flash: true });
         break;
       }
       case "tool": {
@@ -420,6 +550,19 @@
         view.bubble.appendChild(el("span", { class: "cursor" }));
         break;
       }
+      case "memory_instant": {
+        // user-input hook: durable items extracted from this message and stored right away
+        const items = (ev.items || []).filter((i) => i && i.text);
+        if (!items.length) break;
+        const label = { preference: "偏好", fact: "事实" };
+        for (const it of items) {
+          view.extras.appendChild(el("div", { class: "instant-mem" + (it.skipped ? " known" : "") },
+            el("span", { class: "instant-icon", text: it.skipped ? "✓" : "⚡" }),
+            el("span", { text: it.skipped ? `已有相同记忆：${it.text}` : `已即时记下（${label[it.kind] || it.kind}）：${it.text}` })));
+        }
+        scheduleMemoryRefresh(300);
+        break;
+      }
       case "auth_required": renderAuthCard(ev, view); break;
       case "error":
         view.extras.appendChild(el("div", { class: "notice error", text: "出错了：" + (ev.message || "未知错误") }));
@@ -434,12 +577,14 @@
     const input = $("input");
     const text = input.value.trim();
     if (!text || state.busy) return;
+    if (state.loading[state.currentSid]) { toast("正在恢复历史消息，请稍候"); return; }
     input.value = "";
     state.busy = true; $("send-btn").disabled = true;
     const sid = state.currentSid;
+    state.restored[sid] = true; // local messages now exist; never overwrite them with a restore
     if (history().length === 0) $("messages").textContent = "";
     $("messages").appendChild(addUserMsg(text));
-    const view = addAssistantMsg(); view.sid = sid;
+    const view = addAssistantMsg(); view.sid = sid; view.prompt = text;
     $("messages").appendChild(view.node);
     renderSuggestions();
     scrollDown();
@@ -462,14 +607,25 @@
       input.focus();
       if (!state.store.titles[sid]) { state.store.titles[sid] = text.slice(0, 20); saveStore(); }
       scheduleMemoryRefresh(1500);
-      // Long-term extraction is async (~30–60s); poll once more later.
-      setTimeout(refreshMemories, CFG.mock ? 5000 : 45000);
+      // Managed long-term extraction is async (measured ~60–70 s): poll a few times and show a hint.
+      startExtractionPolling();
       setTimeout(refreshChats, 1200);
     }
   }
 
   // ---------- Memory panel ----------
   let memTimer = null;
+  let pollTimers = [];
+  function startExtractionPolling() {
+    pollTimers.forEach(clearTimeout);
+    const steps = CFG.mock ? [3000, 6000] : [30000, 60000, 90000, 120000];
+    const hint = $("extract-hint");
+    if (hint) { hint.hidden = false; hint.textContent = "正在从对话中抽取长期记忆（通常约 1 分钟），面板会自动刷新…"; }
+    pollTimers = steps.map((ms, i) => setTimeout(async () => {
+      await refreshMemories();
+      if (i === steps.length - 1 && hint) hint.hidden = true;
+    }, ms));
+  }
   function scheduleMemoryRefresh(ms) { clearTimeout(memTimer); memTimer = setTimeout(refreshMemories, ms); }
   async function refreshMemories() {
     const btn = $("refresh-memories"); btn.disabled = true;
@@ -527,7 +683,9 @@
         g.appendChild(el("div", { class: "mem-item", "data-id": r.id },
           el("div", { class: "mem-body" },
             el("div", { class: "mem-text", text: r.text }),
-            el("div", { class: "mem-meta", text: `${fmtTime(r.created_at)} · ${r.namespace || ""}` })),
+            el("div", { class: "mem-meta", text: r.instant
+              ? `⚡ 即时记忆（用户输入 hook）· 长期抽取完成后由托管记录替代 · ${fmtTime(r.created_at)}`
+              : `${fmtTime(r.created_at)} · ${r.namespace || ""}` })),
           el("button", { class: "icon-btn mem-del", type: "button", title: "删除", "aria-label": "删除记忆",
             onclick: () => deleteMemory(r) }, "✕")));
       }
@@ -561,24 +719,54 @@
   }
 
   // ---------- Context inspector ----------
-  function renderContext() {
-    const ev = state.lastContext;
+  function showTurnContext(view) {
+    state.ctxView = view;
+    renderContext();
+    showTab("context");
+  }
+  function ctxBlock(b) {
+    const items = Array.isArray(b.items) ? b.items : [];
+    const cnt = Number(b.count) || items.length;
+    return el("div", { class: "ctx-block", "data-source": b.source },
+      el("div", { class: "ctx-head" },
+        el("span", { class: "ctx-src" }, el("span", { class: "kind-dot kind-" + b.source }),
+          SOURCE_LABEL[b.source] || b.source, el("code", { text: b.source })),
+        el("span", { class: "badge", text: cnt + " 条" })),
+      items.length ? el("ul", { class: "ctx-items" }, items.map((t) => el("li", { text: String(t) })))
+        : el("div", { class: "ctx-zero", text: "（空）" }));
+  }
+  function renderContext(opts) {
+    const view = state.ctxView;
+    const ev = view && view.context;
     const box = $("context-blocks"); clear(box);
     const ms = $("retrieval-ms");
     if (!ev) { box.appendChild(el("div", { class: "empty", text: "发送一条消息后，这里会显示本轮注入的上下文。" })); ms.hidden = true; return; }
     ms.hidden = false; ms.textContent = `检索耗时 ${ev.retrieval_ms ?? "?"} ms`;
+    const metaBits = [];
+    if (ev.turn_index) metaBits.push(view.preview || ev.preview ? `下一轮为第 ${ev.turn_index} 轮` : `第 ${ev.turn_index} 轮`);
+    if (ev.built_at) metaBits.push(`构建于 ${fmtClock(ev.built_at)}`);
+    if (view.sid) metaBits.push(titleOf(view.sid));
+    const preview = !!(view.preview || ev.preview);
+    box.appendChild(el("div", { class: "ctx-section" + (preview ? " preview" : ""), id: "ctx-snapshot" },
+      el("div", { class: "sub-title", text: preview ? "当前会话上下文预览（下一轮将注入，未发送）" : "本轮注入的上下文（发送时快照）" }),
+      el("div", { class: "ctx-meta", id: "ctx-snapshot-meta", text: metaBits.join(" · ") }),
+      el("div", { class: "ctx-meta", text: preview
+        ? "按本会话最后一条用户消息检索组装，未调用模型、未写入事件；发送消息后由真实快照替换。"
+        : "在本轮用户消息写入前组装，“近期对话”只含之前的轮次。" })));
     const blocks = ev.blocks || [];
     if (!blocks.length) box.appendChild(el("div", { class: "empty", text: "本轮没有注入任何个人上下文。" }));
-    for (const b of blocks) {
-      const items = Array.isArray(b.items) ? b.items : [];
-      const cnt = Number(b.count) || items.length;
-      box.appendChild(el("div", { class: "ctx-block", "data-source": b.source },
-        el("div", { class: "ctx-head" },
-          el("span", { class: "ctx-src" }, el("span", { class: "kind-dot kind-" + b.source }),
-            SOURCE_LABEL[b.source] || b.source, el("code", { text: b.source })),
-          el("span", { class: "badge", text: cnt + " 条" })),
-        items.length ? el("ul", { class: "ctx-items" }, items.map((t) => el("li", { text: String(t) })))
-          : el("div", { class: "ctx-zero", text: "（空）" })));
+    for (const b of blocks) box.appendChild(ctxBlock(b));
+    if (preview) return;
+    const after = view.after;
+    const rt = after && after.recent_turns;
+    const sec = el("div", { class: "ctx-section ctx-after", id: "ctx-after" },
+      el("div", { class: "sub-title", text: "会话记录（含本轮，回复完成后更新）" }),
+      rt ? ctxBlock({ source: "recent_turns", count: rt.count, items: rt.items })
+        : el("div", { class: "ctx-zero", text: "等待本轮回复完成…" }));
+    box.appendChild(sec);
+    if (opts && opts.flash) {
+      sec.classList.add("flash");
+      setTimeout(() => sec.classList.remove("flash"), 1600);
     }
   }
 
@@ -671,9 +859,16 @@
     $("user-avatar").textContent = (displayName(me) || "?").slice(0, 1).toUpperCase();
 
     loadStore();
-    switchChat(state.store.main);
+    let last = null;
+    try { last = localStorage.getItem(currentKey()); } catch (_) { last = null; }
+    const local = last && (last === state.store.main || state.store.side.some((x) => x.sid === last));
+    switchChat(local ? last : state.store.main);
     renderContext();
-    refreshChats();
+    refreshChats().then(() => {
+      // reopen a past (server-listed) chat once list_chats has confirmed it belongs to this user
+      if (!local && last && last !== state.currentSid && isKnownChat(last) && !state.busy &&
+          state.currentSid === state.store.main && !history().some((m) => m.role !== "note")) switchChat(last);
+    });
     refreshMemories();
   }
 

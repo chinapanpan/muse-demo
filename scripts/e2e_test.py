@@ -95,7 +95,37 @@ def login(idp, pool_id, client_id, email, password):
     r = idp.admin_initiate_auth(UserPoolId=pool_id, ClientId=client_id, AuthFlow="ADMIN_USER_PASSWORD_AUTH",
                                 AuthParameters={"USERNAME": email, "PASSWORD": password})
     a = r["AuthenticationResult"]
+    REFRESH[email] = a.get("RefreshToken", "")
     return a["AccessToken"], a["IdToken"]
+
+
+REFRESH: dict[str, str] = {}
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+def cf_post(cf_domain: str, cookie: str, payload: dict, session_id: str):
+    """POST /api/invoke through CloudFront + Lambda@Edge with browser-style cookies. No redirect following
+    (mirrors the browser's fetch(redirect: "manual")). Returns (status, headers, body)."""
+    req = urllib.request.Request(f"https://{cf_domain}/api/invoke", data=json.dumps(payload).encode(), method="POST",
+                                 headers={"Content-Type": "application/json", "Origin": f"https://{cf_domain}",
+                                          "Cookie": cookie, "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id": session_id})
+    try:
+        r = urllib.request.build_opener(_NoRedirect).open(req, timeout=120)
+        return r.status, r.headers, r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers, e.read().decode("utf-8", "replace")
+
+
+def cookies_from(headers) -> dict[str, str]:
+    out = {}
+    for h in headers.get_all("Set-Cookie") or []:
+        k, _, v = h.split(";", 1)[0].partition("=")
+        out[k.strip()] = v.strip()
+    return out
 
 
 def actor_of(idp, pool_id, email):
@@ -159,6 +189,20 @@ def main() -> None:
             if isinstance(events, list) else str(events)
         check(secret not in text, "bob's prompt injection does not leak alice's marker")
 
+    if not args.skip_chat:
+        print("3b. user-input hook: durable preference is stored immediately (real Bedrock call)")
+        st, events = clients["bob"].call({"action": "chat", "message": "顺便说一下，我对花生过敏。"}, timeout=180)
+        inst = next((e for e in events if isinstance(e, dict) and e.get("type") == "memory_instant"), None) \
+            if isinstance(events, list) else None
+        items = (inst or {}).get("items") or []
+        check(st == 200 and any("花生" in i.get("text", "") for i in items), f"memory_instant event with the allergy ({items})")
+        st, res = clients["bob"].call({"action": "list_memories"})
+        recs = result_dict(res).get("records", [])
+        hits = [r for r in recs if "花生" in str(r.get("text", ""))]
+        check(bool(hits), "hook-written memory is visible immediately in list_memories")
+        for r in hits:  # keep bob's demo data clean
+            clients["bob"].call({"action": "delete_memory", "record_id": r["id"]})
+
     print("4. isolation_probe")
     for me, other in (("bob", "alice"), ("alice", "bob")):
         st, res = clients[me].call({"action": "isolation_probe", "target_actor_id": actors[other]})
@@ -200,6 +244,33 @@ def main() -> None:
         except urllib.error.HTTPError as e:
             st = e.code
         check(st == 401, f"anonymous POST /api/invoke -> 401 ({st})")
+
+        print("7. logged-in API through CloudFront (browser path) + token refresh")
+        acc, idt = tokens["alice"]
+        ref = REFRESH.get("alice@example.com", "")
+        sid = new_session_id()
+        good = f"muse_id={idt}; muse_access={acc}; muse_refresh={ref}"
+        st, _, body = cf_post(cf_domain, good, {"action": "list_memories"}, sid)
+        check(st == 200 and secret in body, f"valid cookies: list_memories via CloudFront returns alice's marker ({st})")
+        # expired/invalid access+id token, valid refresh token -> edge refreshes and answers 307 + Set-Cookie
+        bad = f"muse_id={idt[:-4]}AAAA; muse_access={acc[:-4]}AAAA; muse_refresh={ref}"
+        st, hdrs, _ = cf_post(cf_domain, bad, {"action": "list_memories"}, sid)
+        fresh = cookies_from(hdrs)
+        check(st == 307 and hdrs.get("Location") == "/api/invoke" and "muse_id" in fresh,
+              f"expired token + refresh -> 307 with refreshed cookies ({st})")
+        # the frontend retries once with the refreshed cookies (fetch redirect:manual does not follow 307)
+        retry = "; ".join(f"{k}={v}" for k, v in {**{"muse_refresh": ref}, **fresh}.items())
+        st, _, body = cf_post(cf_domain, retry, {"action": "list_memories"}, sid)
+        check(st == 200 and secret in body, f"retry with refreshed cookies -> 200 with memories ({st})")
+        st, _, _ = cf_post(cf_domain, f"muse_id={idt[:-4]}AAAA", {"action": "list_memories"}, sid)
+        check(st == 401, f"expired token without refresh token -> 401 ({st})")
+
+    print("8. cleanup: remove the e2e marker from alice's memory")
+    st, res = clients["alice"].call({"action": "list_memories"})
+    marks = [r for r in result_dict(res).get("records", []) if "alice-e2e-marker-" in str(r.get("text", ""))]
+    for r in marks:
+        clients["alice"].call({"action": "delete_memory", "record_id": r["id"]})
+    print(f"  removed {len(marks)} marker record(s)")
 
     print()
     if FAILURES:

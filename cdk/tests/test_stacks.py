@@ -187,3 +187,29 @@ def test_user_table_ttl_for_tombstones(templates):
     templates["data"].has_resource_properties("AWS::DynamoDB::Table", {
         "TimeToLiveSpecification": {"AttributeName": "ttl", "Enabled": True},
     })
+
+
+def test_user_table_has_deny_only_resource_policy(templates):
+    t = templates["data"] if isinstance(templates, dict) else templates
+    tables = [r for r in t.to_json()["Resources"].values() if r["Type"] == "AWS::DynamoDB::Table"]
+    pol = tables[0]["Properties"]["ResourcePolicy"]["PolicyDocument"]
+    sids = {s["Sid"]: s for s in pol["Statement"]}
+    assert set(sids) == {"DenyRuntimeExecutionRole", "DenyOtherUsersPartitions", "DenyScanForUserSessions"}
+    assert all(s["Effect"] == "Deny" for s in pol["Statement"])
+    assert "dynamodb:Scan" in sids["DenyScanForUserSessions"]["Action"]
+
+
+def test_google_3lo_env_points_at_static_return_page():
+    """OAUTH_CALLBACK_URL must be an existing S3 object behind the edge (web/oauth-callback.html)."""
+    import aws_cdk as cdk
+    from aws_cdk.assertions import Template
+    from stacks.app_builder import ROOT, build
+
+    app = cdk.App(context={"cfDomain": "d1.cloudfront.net", "googleProviderName": "muse-google"})
+    t = Template.from_stack(build(app, outputs={}, write_edge=False)["runtime"])
+    t.has_resource_properties("AWS::BedrockAgentCore::Runtime", {
+        "EnvironmentVariables": Match.object_like({
+            "GOOGLE_PROVIDER_NAME": "muse-google",
+            "OAUTH_CALLBACK_URL": "https://d1.cloudfront.net/oauth-callback.html"}),
+    })
+    assert (ROOT / "web" / "oauth-callback.html").is_file()

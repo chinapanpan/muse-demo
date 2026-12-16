@@ -21,7 +21,7 @@ exists after MuseWeb is deployed. Approach (no custom resources, CloudFormation 
    Host and builds `redirect_uri` from the Host header. Cognito still rejects any redirect URI that is not registered.
 4. `stack_outputs.py --write` again, which now includes `cfDomain`.
 5. **Phase 3** `cdk deploy --all`. The Cognito client gets `https://<cf>/oauth2/callback` and `https://<cf>/`.
-   The Runtime gets `OAUTH_CALLBACK_URL=https://<cf>/oauth/callback`. The edge config pins `allowedHosts=[<cf>]`.
+   The Runtime gets `OAUTH_CALLBACK_URL=https://<cf>/oauth-callback.html` (Google 3LO return page, see `docs/google-3lo-demo.md`). The edge config pins `allowedHosts=[<cf>]`.
    From this point every later `cdk deploy --all` makes no further changes.
 
 If `deployed-outputs.json` is missing, synth still works: the edge config gets `"configured": false` and the
@@ -37,7 +37,7 @@ export JSII_RUNTIME_PACKAGE_CACHE=disabled      # needed if ~/.cache is group-wr
 .venv/bin/python -m pytest -q tests             # CDK assertions + pre-token lambda
 (cd ../edge && npm test)                        # node:test
 ```
-Context flags: `modelId`, `googleProviderName`, `knowledgeBackend`, `awsContextId`, `cognitoDomainPrefix`, `cfDomain`.
+Context flags: `modelId`, `googleProviderName` (e.g. `muse-google`, created by `scripts/setup_google_oauth.py`), `knowledgeBackend`, `awsContextId`, `cognitoDomainPrefix`, `cfDomain`.
 
 ## Known limitations
 - CloudFront uses its default `*.cloudfront.net` certificate. With that certificate the viewer TLS policy is fixed

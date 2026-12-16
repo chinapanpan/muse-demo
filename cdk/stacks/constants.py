@@ -6,6 +6,9 @@ JP_GEO_REGIONS = ["ap-northeast-1", "ap-northeast-3"]
 DEFAULT_MODEL_ID = "jp.anthropic.claude-sonnet-5-5"
 
 RUNTIME_NAME = "muse_agent"
+# Google 3LO return page (static S3 object web/oauth-callback.html behind the edge login check). Must also be in the
+# runtime workload identity allowedResourceOauth2ReturnUrls (scripts/setup_google_oauth.py).
+OAUTH_RETURN_PATH = "/oauth-callback.html"
 MEMORY_NAME = "muse_memory"
 USER_TABLE_NAME = "MuseUserData"
 

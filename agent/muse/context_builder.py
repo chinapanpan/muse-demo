@@ -13,12 +13,14 @@ Intent gate: trivial greetings / acknowledgements skip retrieval entirely.
 
 from __future__ import annotations
 
+import datetime as dt
 import html
 import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from .history import recent_turns_block
 from .memory_store import MemoryPort, MemoryRecord, Turn
 from .prompts import PERSONA
 
@@ -26,6 +28,7 @@ PER_KIND_TOP = 5
 RETRIEVE_TOP_K = 12
 MIN_SCORE = 0.2
 RECENT_TURNS = 12
+SESSION_TURNS_CAP = 200  # same single paginated ListEvents; used for turn_index
 
 _TRIVIAL = re.compile(
     r"^\s*(你好|您好|嗨|哈喽|hi|hello|hey|早上好|早安|晚上好|晚安|午安|谢谢|多谢|谢啦|感谢|thanks|thank you|thx|"
@@ -121,7 +124,9 @@ class ContextBuilder:
                 _PREF_CACHE[cache_key] = [r for r in _PREF_CACHE[cache_key] if r.id not in hidden]
         retrieval_ms = int((time.perf_counter() - t0) * 1000)
 
-        turns = self.memory.recent_turns(RECENT_TURNS)
+        session_turns = self.memory.recent_turns(SESSION_TURNS_CAP)
+        turns = session_turns[-RECENT_TURNS:]
+        turn_index = sum(1 for t in session_turns if t.role == "user") + 1
         history = _history_messages(turns)
 
         sections = {
@@ -140,12 +145,12 @@ class ContextBuilder:
             + ("" if retrieved else "（本轮为寒暄，未检索长期记忆。）\n")
         )
         blocks = [{"source": src, "count": len(lines), "items": lines} for src, lines in sections.items()]
-        blocks.append(
-            {
-                "source": "recent_turns",
-                "count": len(turns),
-                "items": [f"{t.role}: {t.text[:120]}" for t in turns],
-            }
-        )
-        event = {"type": "context", "blocks": blocks, "retrieval_ms": retrieval_ms}
+        blocks.append({"source": "recent_turns", **recent_turns_block(turns)})
+        event = {
+            "type": "context",
+            "blocks": blocks,
+            "retrieval_ms": retrieval_ms,
+            "built_at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+            "turn_index": turn_index,  # 1-based index of the user message this snapshot was built for
+        }
         return BuiltContext(system_prompt=system_prompt, event=event, history=history, retrieved=retrieved)

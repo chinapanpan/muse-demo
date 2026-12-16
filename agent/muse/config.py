@@ -21,6 +21,8 @@ class Settings:
     google_provider_name: str
     oauth_callback_url: str
     aws_context_id: str
+    instant_memory: bool = False          # user-input hook: extract durable items right away (see instant_memory.py)
+    instant_model_id: str = "jp.anthropic.claude-haiku-5-5"
 
 
 def settings() -> Settings:
@@ -36,4 +38,6 @@ def settings() -> Settings:
         google_provider_name=env("GOOGLE_PROVIDER_NAME", "").strip(),
         oauth_callback_url=env("OAUTH_CALLBACK_URL", ""),
         aws_context_id=env("AWS_CONTEXT_ID", ""),
+        instant_memory=(env("INSTANT_MEMORY") or "on").strip().lower() not in ("off", "0", "false", "no"),
+        instant_model_id=env("INSTANT_MODEL_ID") or "jp.anthropic.claude-haiku-5-5",
     )

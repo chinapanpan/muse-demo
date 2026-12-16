@@ -50,15 +50,20 @@ Runtime：JWT authorizer discovery URL = Cognito OIDC，allowedClients = [web cl
 | `delete_memory` | `record_id` | `{"ok":true}`（先 List 校验 record 属于 `/u/{actorId}/`，否则拒绝） |
 | `remember` | `text` | `{"ok":true,"record_id"}`（BatchCreateMemoryRecords 写入 `/u/{actorId}/explicit`，立即可见） |
 | `list_chats` | – | `{"chats":[{"session_id","title","updated_at"}]}`（ListSessions on actor） |
+| `get_history` | –（会话 = 请求头 `X-Amzn-Bedrock-AgentCore-Runtime-Session-Id`；不接受 body 中的 session/actor id） | `{"session_id","messages":[{"role":"user\|assistant","text","tools":[{"name","summary"}],"timestamp"}]}`（用户凭证 ListEvents(actorId, sessionId)，有界分页，旧→新，最多 200 条；assistant 文本开头的 `[工具 name] 摘要` 行解析到 `tools`） |
+| `preview_context` | –（会话 = 请求头 session id） | 与 chat `context` 事件同形 + `"preview":true,"query"`：按"下一轮"组装（ContextBuilder，query = 本会话最后一条用户消息；空会话 query 为空 → 跳过检索，只含画像/目标/缓存偏好）。只读：不调用模型、不 CreateEvent |
 | `isolation_probe` | `target_actor_id?`（缺省随机 UUID） | `{"checks":[{"name","credential":"user\|execution-role","target","expected":"allow\|deny","result":"allow\|deny\|error","detail"}]}` |
 | `complete_oauth` | `session_uri` | `{"ok":bool}`（Google 3LO 回调完成绑定） |
 
 chat SSE 事件（顺序）：
-1. `{"type":"context","blocks":[{"source":"profile\|preference\|fact\|episode\|explicit\|goal\|recent_turns","count":n,"items":[str]}],"retrieval_ms":n}`
+1. `{"type":"context","blocks":[{"source":"profile\|preference\|fact\|episode\|explicit\|goal\|recent_turns","count":n,"items":[str]}],"retrieval_ms":n,"built_at":"<ISO8601>","turn_index":n}` —— 发送时快照：在本轮用户消息写入前组装，`recent_turns` 只含之前的轮次；`turn_index` 为本条用户消息在会话中的序号（1 起）
 2. 0..n `{"type":"tool","name","status":"start\|end","summary"}`
-3. 0..n `{"type":"delta","text"}`
-4. 可选 `{"type":"auth_required","provider":"google","url"}`
-5. `{"type":"done","turn_id"}` 或 `{"type":"error","message"}`
+3. 0..n `{"type":"delta","text"}`（tool 与 delta 按模型产出顺序交错）
+4. `{"type":"context_after","recent_turns":{"count":n,"items":[str]},"turn_index":n}` —— assistant 轮写入后的会话记录（含本轮，多一次 ListEvents；失败时省略）
+5. 可选 `{"type":"auth_required","provider":"google","url","session_uri"}`
+6. `{"type":"done","turn_id"}` 或 `{"type":"error","message"}`
+
+短期记忆中的 assistant 事件格式：0..n 行 `[工具 <name>] <中文摘要，≤80 字，不含原始 JSON>`，随后是回复正文。context 的 `recent_turns` items 中 assistant 轮渲染为 `assistant: [调用 a, b] 正文…`。
 
 ## 5. 数据与隔离
 - **AgentCore Memory**（一个共享资源）：strategies

@@ -42,6 +42,7 @@ def headers(access, idt, lower=True):
 
 @pytest.fixture(autouse=True)
 def _env(monkeypatch):
+    monkeypatch.setenv("INSTANT_MEMORY", "off")  # unit tests never call Bedrock; enabled explicitly where tested
     monkeypatch.setenv("AWS_REGION", "ap-northeast-1")
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")

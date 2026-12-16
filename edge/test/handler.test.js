@@ -172,3 +172,23 @@ test('lib: safeReturnPath / isAllowedHost / isValidSessionId', () => {
   assert.ok(!L.isValidSessionId('a'.repeat(32)));
   assert.ok(!L.isValidSessionId(`${'a'.repeat(40)}\r\nX: y`));
 });
+
+// Google 3LO return page: AgentCore Identity redirects to /oauth-callback.html?session_id=<sessionUri>.
+const OAUTH_QS = 'session_id=' + encodeURIComponent('urn:ietf:params:oauth:request_uri:6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b');
+
+test('oauth-callback page: logged-in request passes through with query intact', async () => {
+  const e = ev({ uri: '/oauth-callback.html', qs: OAUTH_QS, cookies: { [L.COOKIE.id]: 'good-id' } });
+  const res = await handlerWith()(e);
+  assert.equal(res, e.Records[0].cf.request);
+  assert.equal(res.uri, '/oauth-callback.html');
+  assert.equal(res.querystring, OAUTH_QS);
+});
+
+test('oauth-callback page: not logged in -> login, then returns to the same URL incl. session_id', async () => {
+  const res = await handlerWith()(ev({ uri: '/oauth-callback.html', qs: OAUTH_QS }));
+  assert.equal(res.status, '302');
+  const pkceCookie = cookieVals(res).find((c) => c.startsWith(`${L.COOKIE.pkce}=`));
+  const st = L.decodePkceState(pkceCookie.split(';')[0].split('=')[1]);
+  assert.equal(st.r, `/oauth-callback.html?${OAUTH_QS}`);
+  assert.equal(L.safeReturnPath(st.r), st.r);
+});
